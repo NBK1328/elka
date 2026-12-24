@@ -58,6 +58,7 @@ frontend/.vite/
 # Local debugging
 # Working notes from an investigation session: useful while it lasts, noise afterwards.
 MEMORY_WORKLOG.md
+TODO.md
 # Heap snapshots and memory dumps taken from the webview.
 *.heapsnapshot
 *.heapprofile
