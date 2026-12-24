@@ -82,6 +82,7 @@ export class HostGroup {
     "type": ItemType;
     "name": string;
     "credentialId"?: string;
+    "jumpHostId"?: string;
 
     /** Creates a new HostGroup instance. */
     constructor($$source: Partial<HostGroup> = {}) {

@@ -156,7 +156,7 @@ export function GroupsPage() {
         if (!hostToDelete) return;
         // Список цепочек снимается до удаления: после него в хранилище этих хостов может не быть,
         // а сказать, что шаги отвязаны, нужно по факту.
-        const dependents = jumpHostDependents(hostToDelete.id, hosts || []);
+        const dependents = jumpHostDependents(hostToDelete.id, hosts || [], groups || []);
         deleteHostMutation.mutate(hostToDelete.id, {
             onSuccess: () => {
                 if (dependents.length > 0) {
@@ -415,6 +415,7 @@ export function GroupsPage() {
             <DeleteHostDialog
                 host={hostToDelete}
                 hosts={hosts || []}
+                groups={groups || []}
                 onClose={() => setHostToDelete(null)}
                 onConfirm={handleConfirmDeleteHost}
             />

@@ -99,4 +99,5 @@ type HostGroup struct {
 	Type         ItemType `json:"type"`
 	Name         string   `json:"name"`
 	CredentialID string   `json:"credentialId,omitempty"`
+	JumpHostID   string   `json:"jumpHostId,omitempty"`
 }

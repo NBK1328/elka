@@ -97,12 +97,115 @@ function isManualHop(hop: JumpHostHop) {
  * Нужен перед удалением: без него цепочка молча укорачивается, и вкладка начинает идти напрямую к
  * цели — то есть в обход джампа, или падает, если маршрута нет.
  */
-export function jumpHostDependents(hostID: string, hosts: Host[] = []): Host[] {
+export function jumpHostDependents(hostID: string, hosts: Host[] = [], groups: HostGroup[] = []): Host[] {
     if (!hostID) return [];
+    const groupNames = new Set(groups
+        .filter((group) => group.jumpHostId === hostID)
+        .map((group) => group.name.trim().toLocaleLowerCase()));
     return hosts.filter((host) => host.id !== hostID && (
         host.jumpHostId === hostID ||
-        (host.jumpHops || []).some((hop) => !isManualHop(hop) && hop.hostId === hostID)
+        (host.jumpHops || []).some((hop) => !isManualHop(hop) && hop.hostId === hostID) ||
+        (
+            !host.jumpHostId &&
+            !(host.jumpHops || []).length &&
+            !!host.group &&
+            groupNames.has(host.group.trim().toLocaleLowerCase())
+        )
     ));
+}
+
+/**
+ * Direct chain declared on a host, or inherited from its group as a single saved hop.
+ * Saved hops are expanded by resolveJumpHosts below, not here.
+ */
+function hostJumpHops(host: Host, groups: HostGroup[]): JumpHostHop[] {
+    if (host.jumpHops?.length) return host.jumpHops;
+    if (host.jumpHostId) {
+        return [new JumpHostHop({mode: JumpHopMode.JumpHopSavedHost, hostId: host.jumpHostId})];
+    }
+    const groupName = host.group?.trim().toLocaleLowerCase();
+    const group = groupName
+        ? groups.find((item) => item.name.trim().toLocaleLowerCase() === groupName)
+        : undefined;
+    // A host that is itself the group's jump host must not dial through itself.
+    if (group?.jumpHostId && group.jumpHostId !== host.id) {
+        return [new JumpHostHop({mode: JumpHopMode.JumpHopSavedHost, hostId: group.jumpHostId})];
+    }
+    return [];
+}
+
+function resolveJumpHostsFor(
+    host: Host,
+    hosts: Host[],
+    keys: SavedKey[],
+    credentials: SavedCredential[],
+    groups: HostGroup[],
+    visited: Set<string>,
+    inheritedFallback?: HostAuthentication,
+): SSHJumpHostConfig[] {
+    const currentHostAuth = resolveHostAuthentication(host, keys, credentials, groups);
+    // A jump host with no credentials of its own falls back to the host whose chain is being built.
+    // When a chain is inherited from another saved host, that host's own credentials are the
+    // fallback; if it has none either, the outermost connecting host fills the gap.
+    const fallbackAuth = !inheritedFallback || authenticationSecret(currentHostAuth)
+        ? currentHostAuth
+        : inheritedFallback;
+
+    const resolveHop = (jumpHost: Host | undefined, hop: JumpHostHop) => {
+        const selectedCredential = credentials.find((credential) => credential.id === hop.credentialId);
+        const own = jumpHost
+            ? resolveHostAuthentication(jumpHost, keys, credentials, groups)
+            : currentHostAuth;
+        const resolved = withCredential(own, selectedCredential);
+        const auth = authenticationSecret(resolved)
+            ? resolved
+            : withCredential(fallbackAuth, selectedCredential);
+
+        return new SSHJumpHostConfig({
+            host: jumpHost?.host || hop.host,
+            port: jumpHost?.port || hop.port,
+            // An empty login never authenticates, so the fallback login fills the gap.
+            username: auth.username || fallbackAuth.username,
+            password: auth.password,
+            privateKey: auth.privateKey,
+            privateKeyPassphrase: auth.privateKeyPassphrase,
+        });
+    };
+
+    const result: SSHJumpHostConfig[] = [];
+    for (const hop of hostJumpHops(host, groups)) {
+        if (isManualHop(hop)) {
+            result.push(resolveHop(undefined, hop));
+            continue;
+        }
+
+        const jumpHost = hosts.find((item) => item.id === hop.hostId);
+        if (!jumpHost) {
+            throw new Error(`Saved jump host ${hop.hostId || ""} was not found`);
+        }
+        if (visited.has(jumpHost.id)) {
+            throw new Error(`Jump host chain contains a loop at ${jumpHost.name || jumpHost.host || jumpHost.id}`);
+        }
+
+        // A saved hop may itself be a host with its own chain. Expand that chain before the host
+        // itself, the same way the backend walks the configs: local → its hops → it → target.
+        const ownHops = hostJumpHops(jumpHost, groups);
+        if (ownHops.length > 0) {
+            const nextVisited = new Set(visited);
+            nextVisited.add(jumpHost.id);
+            result.push(...resolveJumpHostsFor(
+                jumpHost,
+                hosts,
+                keys,
+                credentials,
+                groups,
+                nextVisited,
+                fallbackAuth,
+            ));
+        }
+        result.push(resolveHop(jumpHost, hop));
+    }
+    return result;
 }
 
 export function resolveJumpHosts(
@@ -112,44 +215,7 @@ export function resolveJumpHosts(
     credentials: SavedCredential[] = [],
     groups: HostGroup[] = [],
 ): SSHJumpHostConfig[] {
-    const hops = host.jumpHops?.length
-        ? host.jumpHops
-        : host.jumpHostId
-            ? [new JumpHostHop({mode: JumpHopMode.JumpHopSavedHost, hostId: host.jumpHostId})]
-            : [];
-    const currentHostAuth = resolveHostAuthentication(host, keys, credentials, groups);
-
-    return hops.map((hop) => {
-        const manual = isManualHop(hop);
-        const jumpHost = manual
-            ? undefined
-            : hosts.find((item) => item.id === hop.hostId);
-        if (!manual && !jumpHost) {
-            throw new Error(`Saved jump host ${hop.hostId || ""} was not found`);
-        }
-
-        const selectedCredential = credentials.find((credential) => credential.id === hop.credentialId);
-        // A jump host with nothing of its own is common: it is there to route the traffic, and the
-        // group it sits in, or this host, holds the login. Falling back to this host's credentials
-        // is what keeps such a chain connectable instead of failing on a hop with no auth method.
-        const own = jumpHost
-            ? resolveHostAuthentication(jumpHost, keys, credentials, groups)
-            : currentHostAuth;
-        const resolved = withCredential(own, selectedCredential);
-        const auth = authenticationSecret(resolved)
-            ? resolved
-            : withCredential(currentHostAuth, selectedCredential);
-
-        return new SSHJumpHostConfig({
-            host: jumpHost?.host || hop.host,
-            port: jumpHost?.port || hop.port,
-            // An empty login never authenticates, so the one this host connects with fills the gap.
-            username: auth.username || currentHostAuth.username,
-            password: auth.password,
-            privateKey: auth.privateKey,
-            privateKeyPassphrase: auth.privateKeyPassphrase,
-        });
-    });
+    return resolveJumpHostsFor(host, hosts, keys, credentials, groups, new Set(host.id ? [host.id] : []));
 }
 
 export function resolvePortForwards(host: Host): SSHPortForward[] {

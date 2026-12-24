@@ -65,6 +65,19 @@ func (s *HostService) Delete(ctx context.Context, id string) error {
 			}
 		}
 	}
+	groups, err := getAllItems[HostGroup](ctx, s.q, s.v, TypeGroup)
+	if err != nil {
+		return err
+	}
+	for _, group := range groups {
+		if group.JumpHostID != id {
+			continue
+		}
+		group.JumpHostID = ""
+		if _, err = saveItem(ctx, s.q, s.v, group.ID, group); err != nil {
+			return err
+		}
+	}
 	return deleteItem(ctx, s.q, id)
 }
 

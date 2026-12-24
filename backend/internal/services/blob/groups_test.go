@@ -178,3 +178,51 @@ func TestCredentialServiceStoresCombinedAndMigratesLegacyCredentials(t *testing.
 		t.Fatalf("deleted credential was not unlinked from its group: %#v", groups)
 	}
 }
+
+func TestGroupJumpHostPersistsAndUnlinksWhenHostIsDeleted(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err = migration.RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+
+	queries := dbgen.New(db)
+	v := vault.New()
+	v.Unlock(make([]byte, 32), make([]byte, 32))
+	t.Cleanup(v.Lock)
+
+	ctx := context.Background()
+	hostService := NewHostService(queries, v)
+	groupService := NewGroupService(queries, v)
+
+	bastionID, err := hostService.Save(ctx, Host{Name: "Bastion", Host: "10.0.0.1", Port: 22})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupID, err := groupService.Save(ctx, HostGroup{Name: "Production", JumpHostID: bastionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	groups, err := groupService.GetAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].ID != groupID || groups[0].JumpHostID != bastionID {
+		t.Fatalf("group jump host was not persisted: %#v", groups)
+	}
+
+	if err = hostService.Delete(ctx, bastionID); err != nil {
+		t.Fatal(err)
+	}
+	groups, err = groupService.GetAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].JumpHostID != "" {
+		t.Fatalf("deleted jump host was not unlinked from its group: %#v", groups)
+	}
+}

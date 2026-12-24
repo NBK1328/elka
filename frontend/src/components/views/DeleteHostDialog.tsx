@@ -2,12 +2,14 @@ import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { jumpHostDependents } from "@/lib/sshConnection";
-import { Host } from "../../../bindings/elka-desktop/backend/internal/services/blob";
+import { Host, HostGroup } from "../../../bindings/elka-desktop/backend/internal/services/blob";
 
 interface DeleteHostDialogProps {
     host: Host | null;
     /** Every known host, used to work out which chains this host stands in. */
     hosts: Host[];
+    /** Groups whose shared jump host points at this host. */
+    groups?: HostGroup[];
     onClose: () => void;
     onConfirm: () => void;
 }
@@ -20,9 +22,9 @@ interface DeleteHostDialogProps {
  * Само отвязывание всё равно происходит автоматически на стороне хранилища, и после удаления об этом
  * сообщается отдельной подсказкой: молча пропавший шаг хуже, чем названный заранее.
  */
-export function DeleteHostDialog({host, hosts, onClose, onConfirm}: DeleteHostDialogProps) {
+export function DeleteHostDialog({host, hosts, groups = [], onClose, onConfirm}: DeleteHostDialogProps) {
     const {t} = useTranslation(["hosts", "common"]);
-    const dependents = host ? jumpHostDependents(host.id, hosts) : [];
+    const dependents = host ? jumpHostDependents(host.id, hosts, groups) : [];
 
     return (
         <ConfirmModal

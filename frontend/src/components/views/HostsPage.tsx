@@ -100,7 +100,7 @@ export function HostsPage() {
         if (!hostToDelete) return;
         // Список цепочек, в которых хост стоит шагом, снимается здесь: после удаления хостов в
         // хранилище уже нет, а сообщить о том, что шаги отвязаны, нужно по факту.
-        const dependents = jumpHostDependents(hostToDelete.id, hosts || []);
+        const dependents = jumpHostDependents(hostToDelete.id, hosts || [], groups || []);
         deleteMutation.mutate(hostToDelete.id, {
             onSuccess: () => {
                 if (dependents.length > 0) {
@@ -386,6 +386,7 @@ export function HostsPage() {
             <DeleteHostDialog
                 host={hostToDelete}
                 hosts={hosts || []}
+                groups={groups || []}
                 onClose={() => setHostToDelete(null)}
                 onConfirm={handleConfirmDelete}
             />
