@@ -9,10 +9,22 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function ChangePassword(currentPassword: string, newPassword: string): $CancellablePromise<void> {
+    return $Call.ByID(2911005680, currentPassword, newPassword);
+}
+
+export function DisablePassword(currentPassword: string): $CancellablePromise<void> {
+    return $Call.ByID(1911235202, currentPassword);
+}
+
 export function GetCurrentUser(): $CancellablePromise<$models.UserInfo | null> {
     return $Call.ByID(1916381211).then(($result: any) => {
         return $$createType1($result);
     });
+}
+
+export function HasPassword(): $CancellablePromise<boolean> {
+    return $Call.ByID(1319544258);
 }
 
 export function HasUser(): $CancellablePromise<boolean> {
@@ -32,6 +44,10 @@ export function Login(password: string): $CancellablePromise<void> {
 
 export function RegisterLocal(username: string, password: string): $CancellablePromise<void> {
     return $Call.ByID(3138330411, username, password);
+}
+
+export function SetPassword(password: string): $CancellablePromise<void> {
+    return $Call.ByID(2280941634, password);
 }
 
 export function WipeData(): $CancellablePromise<void> {

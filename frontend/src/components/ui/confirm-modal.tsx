@@ -20,6 +20,7 @@ interface ConfirmModalProps {
     description: string;
     confirmText?: string;
     isDestructive?: boolean;
+    confirmDisabled?: boolean;
     /** Что ещё произойдёт вместе с удалением: список затрагиваемых хостов, предупреждение. */
     children?: ReactNode;
 }
@@ -32,6 +33,7 @@ export function ConfirmModal({
     description,
     confirmText = undefined,
     isDestructive = true,
+    confirmDisabled = false,
     children,
 }: ConfirmModalProps) {
     const {t} = useTranslation("common");
@@ -51,6 +53,7 @@ export function ConfirmModal({
                 <AlertDialogFooter>
                     <AlertDialogCancel onClick={onClose}>{t("cancel")}</AlertDialogCancel>
                     <AlertDialogAction
+                        disabled={confirmDisabled}
                         onClick={(e) => {
                             e.preventDefault();
                             onConfirm();

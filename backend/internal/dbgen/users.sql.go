@@ -80,3 +80,26 @@ func (q *Queries) WipeUsers(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, wipeUsers)
 	return err
 }
+
+const updateUserAuth = `-- name: UpdateUserAuth :exec
+UPDATE users
+SET key_salt = ?, auth_salt = ?, encrypted_master_key = ?
+WHERE id = ?
+`
+
+type UpdateUserAuthParams struct {
+	KeySalt            string
+	AuthSalt           sql.NullString
+	EncryptedMasterKey string
+	ID                 string
+}
+
+func (q *Queries) UpdateUserAuth(ctx context.Context, arg UpdateUserAuthParams) error {
+	_, err := q.db.ExecContext(ctx, updateUserAuth,
+		arg.KeySalt,
+		arg.AuthSalt,
+		arg.EncryptedMasterKey,
+		arg.ID,
+	)
+	return err
+}

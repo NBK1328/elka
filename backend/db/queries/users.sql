@@ -15,4 +15,9 @@ INSERT INTO users (
 -- name: WipeUsers :exec
 DELETE FROM users;
 
+-- name: UpdateUserAuth :exec
+UPDATE users
+SET key_salt = ?, auth_salt = ?, encrypted_master_key = ?
+WHERE id = ?;
+
 

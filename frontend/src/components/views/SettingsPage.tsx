@@ -3,8 +3,11 @@ import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { User, Lock, Trash2, Globe, FolderOpen, Download, Upload, LoaderCircle, RotateCcw, X } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
+import { Label } from "@/components/ui/label";
+import { PasswordInput } from "@/components/ui/password-input";
 import { SettingsCard } from "@/components/ui/settings-card";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -32,6 +35,7 @@ import { HostTransferService } from "../../../bindings/elka-desktop/backend/inte
 import { HOSTS_QUERY_KEY } from "@/hooks/useHosts";
 import { GROUPS_QUERY_KEY } from "@/hooks/useGroups";
 import { UpdateSettingsCard } from "@/components/views/UpdateSettingsCard";
+import { PasswordDialog } from "@/components/views/PasswordDialog";
 import { NameDialog } from "@/components/layout/NameDialog";
 
 type HostTransferFormat = "tabby" | "mobaxterm" | "securecrt";
@@ -195,7 +199,7 @@ export function SettingsPage() {
     const {t, i18n} = useTranslation(["settings", "common", "errors"]);
     const {data: user} = useCurrentUser();
     const queryClient = useQueryClient();
-    const {setUnlocked, setHasUser} = useAuthStore();
+    const {setUnlocked, setHasUser, hasPassword, setHasPassword} = useAuthStore();
     const {clearSessions} = useSessionStore();
     const {
         showHostGroups,
@@ -228,8 +232,24 @@ export function SettingsPage() {
     const [isCustomPalette, setIsCustomPalette] = useState(false);
     const [savedPalettes, setSavedPalettes] = useState<ColorPalette[]>([]);
     const [isPaletteDialogOpen, setIsPaletteDialogOpen] = useState(false);
+    const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState(false);
+    const [passwordDialogMode, setPasswordDialogMode] = useState<"change" | "set">("change");
+    const [isDisablePasswordOpen, setIsDisablePasswordOpen] = useState(false);
+    const [disablePassword, setDisablePassword] = useState("");
 
     useEffect(() => setAppearanceDraft(appearance), [appearance]);
+
+    useEffect(() => {
+        let cancelled = false;
+        AuthService.HasPassword()
+            .then((value) => {
+                if (!cancelled) setHasPassword(value);
+            })
+            .catch(handleAppError);
+        return () => {
+            cancelled = true;
+        };
+    }, [setHasPassword]);
 
     const scrollbackStep = scrollbackStepIndex(appearanceDraft.terminalScrollback);
 
@@ -275,6 +295,20 @@ export function SettingsPage() {
             await AuthService.WipeData();
             setUnlocked(false);
             setHasUser(false);
+            setHasPassword(false);
+        } catch (error) {
+            handleAppError(error);
+        }
+    };
+
+    const handleDisablePassword = async () => {
+        if (!disablePassword) return;
+        try {
+            await AuthService.DisablePassword(disablePassword);
+            setHasPassword(false);
+            setIsDisablePasswordOpen(false);
+            setDisablePassword("");
+            toast.success(t("password_disabled_success"));
         } catch (error) {
             handleAppError(error);
         }
@@ -849,16 +883,66 @@ export function SettingsPage() {
                 </SettingsCard>
 
                 <SettingsCard title={t("security_title")} description={t("security_desc")}>
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex flex-col">
-                            <span className="font-medium text-foreground">{t("lock_vault_title")}</span>
-                            <span className="text-xs text-muted-foreground">{t("lock_vault_desc")}</span>
+                            <span className="font-medium text-foreground">{t("password_title")}</span>
+                            <span className="text-xs text-muted-foreground">
+                                {hasPassword ? t("password_desc_enabled") : t("password_desc_disabled")}
+                            </span>
                         </div>
-                        <Button variant="outline" onClick={handleLockVault}>
-                            <Lock className="mr-2 size-4"/>
-                            {t("lock_btn")}
-                        </Button>
+                        <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                            {hasPassword ? (
+                                <>
+                                    <Button
+                                        variant="outline"
+                                        onClick={() => {
+                                            setPasswordDialogMode("change");
+                                            setIsPasswordDialogOpen(true);
+                                        }}
+                                    >
+                                        {t("password_change_btn")}
+                                    </Button>
+                                    <Button
+                                        variant="outline"
+                                        className="text-destructive hover:text-destructive"
+                                        onClick={() => {
+                                            setDisablePassword("");
+                                            setIsDisablePasswordOpen(true);
+                                        }}
+                                    >
+                                        {t("password_disable_btn")}
+                                    </Button>
+                                </>
+                            ) : (
+                                <Button
+                                    variant="outline"
+                                    onClick={() => {
+                                        setPasswordDialogMode("set");
+                                        setIsPasswordDialogOpen(true);
+                                    }}
+                                >
+                                    {t("password_set_btn")}
+                                </Button>
+                            )}
+                        </div>
                     </div>
+
+                    {hasPassword && (
+                        <>
+                            <div className="my-2 h-px w-full bg-border"/>
+
+                            <div className="flex items-center justify-between">
+                                <div className="flex flex-col">
+                                    <span className="font-medium text-foreground">{t("lock_vault_title")}</span>
+                                    <span className="text-xs text-muted-foreground">{t("lock_vault_desc")}</span>
+                                </div>
+                                <Button variant="outline" onClick={handleLockVault}>
+                                    <Lock className="mr-2 size-4"/>
+                                    {t("lock_btn")}
+                                </Button>
+                            </div>
+                        </>
+                    )}
 
                     <div className="my-2 h-px w-full bg-border"/>
 
@@ -887,6 +971,38 @@ export function SettingsPage() {
                 confirmText={t("nuke_it")}
                 isDestructive={true}
             />
+
+            <PasswordDialog
+                open={isPasswordDialogOpen}
+                mode={passwordDialogMode}
+                onClose={() => setIsPasswordDialogOpen(false)}
+                onChanged={() => setHasPassword(true)}
+            />
+
+            <ConfirmModal
+                isOpen={isDisablePasswordOpen}
+                onClose={() => {
+                    setIsDisablePasswordOpen(false);
+                    setDisablePassword("");
+                }}
+                onConfirm={() => void handleDisablePassword()}
+                title={t("disable_password_title")}
+                description={t("disable_password_desc")}
+                confirmText={t("disable_password_confirm")}
+                confirmDisabled={!disablePassword}
+                isDestructive={true}
+            >
+                <div className="grid gap-2">
+                    <Label htmlFor="disable-password-current">{t("password_current_label")}</Label>
+                    <PasswordInput
+                        id="disable-password-current"
+                        autoFocus
+                        autoComplete="current-password"
+                        value={disablePassword}
+                        onChange={(event) => setDisablePassword(event.target.value)}
+                    />
+                </div>
+            </ConfirmModal>
 
             <NameDialog
                 open={isPaletteDialogOpen}

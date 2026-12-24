@@ -15,7 +15,7 @@ type Mode = "select" | "create" | "login";
 export function LockScreen() {
     const {t} = useTranslation(["auth", "common", "settings"]);
 
-    const {setHasUser, setUnlocked} = useAuthStore();
+    const {setHasUser, setHasPassword, setUnlocked} = useAuthStore();
     const [mode, setMode] = useState<Mode>("select");
     const [isChecking, setIsChecking] = useState(true);
 
@@ -25,17 +25,42 @@ export function LockScreen() {
     const [vaultDirectory, setVaultDirectory] = useState("");
 
     useEffect(() => {
-        AuthService.HasUser()
-            .then((exists) => {
+        let cancelled = false;
+        const initialize = async () => {
+            try {
+                const exists = await AuthService.HasUser();
+                if (cancelled) return;
                 setHasUser(exists);
-                setMode(exists ? "login" : "select");
-            })
-            .catch(handleAppError)
-            .finally(() => setIsChecking(false));
+                if (!exists) {
+                    setHasPassword(false);
+                    setMode("select");
+                    return;
+                }
+                const passwordExists = await AuthService.HasPassword();
+                if (cancelled) return;
+                setHasPassword(passwordExists);
+                if (!passwordExists) {
+                    await AuthService.Login("");
+                    if (!cancelled) setUnlocked(true);
+                    return;
+                }
+                setMode("login");
+            } catch (error) {
+                if (!cancelled) handleAppError(error);
+            } finally {
+                if (!cancelled) setIsChecking(false);
+            }
+        };
+        void initialize();
         SettingsService.GetSettings()
-            .then((settings) => setVaultDirectory(settings.vaultDirectory || ""))
+            .then((settings) => {
+                if (!cancelled) setVaultDirectory(settings.vaultDirectory || "");
+            })
             .catch(handleAppError);
-    }, [setHasUser]);
+        return () => {
+            cancelled = true;
+        };
+    }, [setHasPassword, setHasUser, setUnlocked]);
 
     const chooseVaultDirectory = async () => {
         try {
@@ -67,6 +92,7 @@ export function LockScreen() {
         try {
             await AuthService.RegisterLocal(username, password);
             setHasUser(true);
+            setHasPassword(true);
             setUnlocked(true);
         } catch (error) {
             handleAppError(error);
