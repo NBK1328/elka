@@ -124,13 +124,6 @@ export interface SplitWorkspace {
     title: string;
     layout: TerminalSplitLayout | null;
     activeSessionId: string | null;
-    /**
-     * Дублировать ли ввод во все терминалы этого пространства.
-     *
-     * Флаг общий для всего разделённого экрана, а не для одной «главной» панели: включить его можно
-     * из любой панели, и печатать после этого тоже можно в любой — остальные получат тот же ввод.
-     */
-    broadcastInput?: boolean;
 }
 
 export interface TerminalTabGroup {
@@ -150,7 +143,6 @@ export interface SessionState {
     addSession: (params: CreateSessionParams) => void;
     createSplitWorkspace: (title: string, afterTabID?: string) => void;
     renameSplitWorkspace: (workspaceID: string, title: string) => void;
-    toggleWorkspaceInputBroadcast: (workspaceID: string) => void;
     setActiveWorkspace: (workspaceID: string) => void;
     addSessionToSplit: (id: string, workspaceID?: string, defaultWorkspaceTitle?: string) => void;
     placeSessionBeside: (workspaceID: string, referenceID: string, sessionID: string, placement: SplitPlacement) => void;
@@ -422,12 +414,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
     renameSplitWorkspace: (workspaceID, title) => set((state) => ({
         workspaces: state.workspaces.map((workspace) => workspace.id === workspaceID ? {...workspace, title} : workspace),
-    })),
-
-    toggleWorkspaceInputBroadcast: (workspaceID) => set((state) => ({
-        workspaces: state.workspaces.map((workspace) => workspace.id === workspaceID
-            ? {...workspace, broadcastInput: !workspace.broadcastInput}
-            : workspace),
     })),
 
     setActiveWorkspace: (workspaceID) => {
@@ -747,8 +733,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             .filter((id) => !restoredIDs.has(id));
 
         const remaining = removeSessionsFromWorkspaces(snapshot.workspaces, dropped).map((workspace) => ({
-            ...workspace,
-            broadcastInput: workspace.broadcastInput === true,
+            id: workspace.id,
+            title: workspace.title,
+            layout: workspace.layout,
+            activeSessionId: workspace.activeSessionId,
         })).filter((workspace) => {
             // Экран, у которого не осталось панелей, существовал ради них; пустой он был только если
             // пользователь сам его завёл.
@@ -867,16 +855,43 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 }));
 
 /**
- * Сессии, которые должны получить ввод, набранный в `sessionID`.
+ * Ввод дублируется только в тот разделённый экран, который открыт прямо сейчас.
  *
- * Обычно это только сама сессия. Если она лежит в разделённом экране с включённым дублированием,
- * ввод уходит во все панели этого экрана — включая исходную, поэтому источником может быть любая
- * из них. Вкладки и другие разделённые экраны при этом не затрагиваются.
+ * Смена активного пространства (вкладка, обычный терминал, закрытие экрана) сразу выключает
+ * дублирование — его нельзя забыть включённым и отправить команду не на тот сервер.
  */
+useSessionStore.subscribe((state, previous) => {
+    const ui = useUIStore.getState();
+    const broadcastWorkspaceID = ui.inputBroadcastWorkspaceID;
+    if (broadcastWorkspaceID === null) return;
+
+    if (
+        ui.inputBroadcastProtection &&
+        state.activeWorkspaceID !== previous.activeWorkspaceID &&
+        state.activeWorkspaceID !== broadcastWorkspaceID
+    ) {
+        ui.clearInputBroadcast();
+        return;
+    }
+    if (state.workspaces === previous.workspaces) return;
+    const workspace = state.workspaces.find((item) => item.id === broadcastWorkspaceID);
+    if (!workspace || paneIDs(workspace.layout).length === 0) {
+        ui.clearInputBroadcast();
+    }
+});
+
 export function terminalInputTargets(sessionID: string): string[] {
     const state = useSessionStore.getState();
-    const workspace = state.workspaces.find((item) =>
-        item.broadcastInput && paneIDs(item.layout).includes(sessionID));
-    if (!workspace) return [sessionID];
+    const ui = useUIStore.getState();
+    const broadcastWorkspaceID = ui.inputBroadcastWorkspaceID;
+    if (
+        !broadcastWorkspaceID ||
+        ui.activeView !== ViewType.Terminal ||
+        state.activeWorkspaceID !== broadcastWorkspaceID
+    ) {
+        return [sessionID];
+    }
+    const workspace = state.workspaces.find((item) => item.id === broadcastWorkspaceID);
+    if (!workspace || !paneIDs(workspace.layout).includes(sessionID)) return [sessionID];
     return paneIDs(workspace.layout);
 }

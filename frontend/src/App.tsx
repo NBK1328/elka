@@ -24,7 +24,7 @@ export default function App() {
     useSessionPersistence();
     useWindowResizeCursor();
     const {markSessionClosed} = useSessionStore();
-    const {setShowHostGroups, setShowSidebarToggle, setServerMetrics, setHostViewMode, setGroupViewMode, setAppearance} = useUIStore();
+    const {setShowHostGroups, setShowSidebarToggle, setServerMetrics, setInputBroadcastProtection, setHostViewMode, setGroupViewMode, setAppearance} = useUIStore();
     const appearance = useUIStore((state) => state.appearance);
     const {i18n, t} = useTranslation();
 
@@ -42,6 +42,7 @@ export default function App() {
                 setShowHostGroups(settings.showHostGroups ?? true);
                 setShowSidebarToggle(settings.showSidebarToggle ?? true);
                 setServerMetrics(settings.serverMetrics ?? true);
+                setInputBroadcastProtection(settings.inputBroadcastProtection !== false);
                 setHostViewMode(settings.hostViewMode === "list" || settings.hostViewMode === "tree" ? settings.hostViewMode : "cards");
                 setGroupViewMode(settings.groupViewMode === "cards" || settings.groupViewMode === "list" ? settings.groupViewMode : "tree");
                 setAppearance({
@@ -68,7 +69,7 @@ export default function App() {
             })
             .catch(console.error)
             .finally(dismissSplash);
-    }, [i18n, setAppearance, setGroupViewMode, setHostViewMode, setServerMetrics, setShowHostGroups, setShowSidebarToggle]);
+    }, [i18n, setAppearance, setGroupViewMode, setHostViewMode, setInputBroadcastProtection, setServerMetrics, setShowHostGroups, setShowSidebarToggle]);
 
     useEffect(() => {
         let cancelled = false;

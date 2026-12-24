@@ -90,5 +90,7 @@
   "terminal_scrollback_label": "Terminal history",
   "terminal_scrollback_desc": "Lines kept per terminal and scrolled back with the wheel. Every line costs memory in proportion to the window width, so a long build log is worth a smaller number.",
   "restore_sessions_title": "Restore tabs on startup",
-  "restore_sessions_desc": "Reopen the tabs that were open when the app was closed. Passwords are taken from the vault, never from the saved layout."
+  "restore_sessions_desc": "Reopen the tabs that were open when the app was closed. Passwords are taken from the vault, never from the saved layout.",
+  "input_broadcast_protection_title": "Input broadcast protection",
+  "input_broadcast_protection_desc": "Automatically turn off input broadcast when the app restarts or when leaving a split screen for another tab."
 }

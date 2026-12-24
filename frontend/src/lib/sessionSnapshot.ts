@@ -37,7 +37,14 @@ export function snapshotOf(state: SessionState): SessionSnapshot {
         sessions: state.sessions.map((session) => ({id: session.id, hostID: session.hostID || null})),
         topTabOrder: state.topTabOrder,
         tabGroups: state.tabGroups,
-        workspaces: state.workspaces,
+        // Only the layout is saved. Runtime-only switches such as input broadcast live beside the
+        // snapshot and must start off after a restart, not come back enabled with restored panes.
+        workspaces: state.workspaces.map((workspace) => ({
+            id: workspace.id,
+            title: workspace.title,
+            layout: workspace.layout,
+            activeSessionId: workspace.activeSessionId,
+        })),
         activeSessionId: state.activeSessionId,
         activeWorkspaceID: state.activeWorkspaceID,
     };

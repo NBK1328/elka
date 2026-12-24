@@ -153,6 +153,35 @@ func TestApplyPendingVaultDirectorySwitchesWithoutMovingData(t *testing.T) {
 	}
 }
 
+func TestInputBroadcastProtectionDefaultsOnAndPersists(t *testing.T) {
+	appDir := t.TempDir()
+	configPath := filepath.Join(appDir, "settings.json")
+	if err := os.WriteFile(configPath, []byte(`{"language":"en"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewSettingsService(appDir, "elka.db", nil, nil)
+	settings, err := service.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.InputBroadcastProtection {
+		t.Fatalf("input broadcast protection should default on")
+	}
+
+	settings.InputBroadcastProtection = false
+	if err = service.SaveSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = service.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.InputBroadcastProtection {
+		t.Fatalf("disabled input broadcast protection was not persisted")
+	}
+}
+
 func TestGetSettingsFillsInTerminalScrollbackForOlderFiles(t *testing.T) {
 	appDir := t.TempDir()
 	configPath := filepath.Join(appDir, "settings.json")

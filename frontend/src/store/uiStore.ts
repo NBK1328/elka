@@ -3,6 +3,7 @@ import { getInitialAppearance, resolveAppFontFamily } from "@/lib/appearance";
 import type { AppearanceSettings } from "@/lib/appearance";
 import { resolveTerminalFontFamily } from "@/lib/terminalFont";
 import { isSessionRestoreEnabled, setSessionRestoreEnabled } from "@/lib/sessionSnapshot";
+import { readInputBroadcastWorkspaceID, writeInputBroadcastWorkspaceID } from "@/lib/inputBroadcast";
 import type { SplitPlacement } from "@/store/sessionStore";
 
 export enum ViewType {
@@ -34,6 +35,13 @@ interface UIState {
     showSidebarToggle: boolean;
     serverMetrics: boolean;
     /**
+     * Сбрасывать ли дублирование ввода при перезапуске и уходе с разделённого экрана.
+     *
+     * Значение по умолчанию включено: забытый режим не должен отправить команду на чужой сервер.
+     * Выключение оставляет выбранное состояние на время переключений и перезапуска.
+     */
+    inputBroadcastProtection: boolean;
+    /**
      * Поднимать ли вкладки прошлого запуска.
      *
      * Флаг живёт рядом со снимком, который он охраняет: включение без снимка и снимок без флага —
@@ -46,6 +54,14 @@ interface UIState {
     groupViewMode: HostViewMode;
     appearance: AppearanceSettings;
     paneDropPreview: PaneDropPreview | null;
+    /**
+     * Разделённый экран, в котором включено дублирование ввода во все панели.
+     *
+     * Это runtime-настройка и в снимок вкладок она не попадает. При включённой защите сбрасывается
+     * при перезапуске и уходе с разделённого экрана; при выключенной — переживает переключения и
+     * хранится отдельно, пока пользователь сам не выключит дублирование или защиту.
+     */
+    inputBroadcastWorkspaceID: string | null;
     setActiveView: (view: ViewType) => void;
     setShowHostGroups: (show: boolean) => void;
     setShowSidebarToggle: (show: boolean) => void;
@@ -57,22 +73,30 @@ interface UIState {
     setAppearance: (appearance: AppearanceSettings) => void;
     /** Accepts an updater so a drag can skip the update while the placement stays the same. */
     setPaneDropPreview: (preview: PaneDropPreview | null | ((current: PaneDropPreview | null) => PaneDropPreview | null)) => void;
+    setInputBroadcastProtection: (enabled: boolean) => void;
+    toggleInputBroadcast: (workspaceID: string) => void;
+    clearInputBroadcast: () => void;
     toggleSidebar: () => void;
 }
 
-export const useUIStore = create<UIState>((set) => ({
+export const useUIStore = create<UIState>((set, get) => ({
     activeView: ViewType.Hosts,
     isSidebarVisible: true,
     showHostGroups: true,
     showSidebarToggle: true,
     serverMetrics: true,
+    inputBroadcastProtection: true,
     restoreSessions: isSessionRestoreEnabled(),
     selectedHostGroup: null,
     hostViewMode: "cards",
     groupViewMode: "tree",
     appearance: getInitialAppearance(),
     paneDropPreview: null,
-    setActiveView: (view) => set({activeView: view}),
+    inputBroadcastWorkspaceID: null,
+    setActiveView: (view) => {
+        set({activeView: view});
+        if (view !== ViewType.Terminal && get().inputBroadcastProtection) get().clearInputBroadcast();
+    },
     setShowHostGroups: (show) => set({showHostGroups: show}),
     // Without the toggle button the sidebar has to stay visible, otherwise there is no way to bring it back.
     setServerMetrics: (enabled) => set({serverMetrics: enabled}),
@@ -100,5 +124,29 @@ export const useUIStore = create<UIState>((set) => ({
     setPaneDropPreview: (paneDropPreview) => set((state) => ({
         paneDropPreview: typeof paneDropPreview === "function" ? paneDropPreview(state.paneDropPreview) : paneDropPreview,
     })),
+    setInputBroadcastProtection: (enabled) => {
+        if (enabled) {
+            set({inputBroadcastProtection: true});
+            get().clearInputBroadcast();
+            return;
+        }
+        const current = get().inputBroadcastWorkspaceID;
+        set({inputBroadcastProtection: false});
+        if (current) {
+            writeInputBroadcastWorkspaceID(current);
+            return;
+        }
+        const stored = readInputBroadcastWorkspaceID();
+        if (stored) set({inputBroadcastWorkspaceID: stored});
+    },
+    toggleInputBroadcast: (workspaceID) => set((state) => {
+        const nextWorkspaceID = state.inputBroadcastWorkspaceID === workspaceID ? null : workspaceID;
+        if (!state.inputBroadcastProtection) writeInputBroadcastWorkspaceID(nextWorkspaceID);
+        return {inputBroadcastWorkspaceID: nextWorkspaceID};
+    }),
+    clearInputBroadcast: () => {
+        if (get().inputBroadcastWorkspaceID !== null) set({inputBroadcastWorkspaceID: null});
+        writeInputBroadcastWorkspaceID(null);
+    },
     toggleSidebar: () => set((state) => ({isSidebarVisible: !state.isSidebarVisible})),
 }));

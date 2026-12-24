@@ -118,12 +118,13 @@ export function TerminalStack({isVisible}: TerminalStackProps) {
         reconnectSession,
         duplicateSession,
         closeOtherSessions,
-        toggleWorkspaceInputBroadcast,
     } = useSessionStore();
     const [sftpsessionID, setSFTPSessionID] = useState<string | null>(null);
     const dragRef = useRef<ResizeDrag | null>(null);
     const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceID);
-    const inputBroadcastOn = !!activeWorkspace?.broadcastInput;
+    const inputBroadcastWorkspaceID = useUIStore((state) => state.inputBroadcastWorkspaceID);
+    const toggleInputBroadcast = useUIStore((state) => state.toggleInputBroadcast);
+    const inputBroadcastOn = !!activeWorkspaceID && inputBroadcastWorkspaceID === activeWorkspaceID;
     const serverMetricsEnabled = useUIStore((state) => state.serverMetrics);
     // Метрики показываются только для одиночной вкладки: у панелей разделённого экрана своя рамка и
     // своя точка фокуса, и «сервер» там не один. Сессия, которую сервер уже оборвал, канала не заведёт.
@@ -217,9 +218,9 @@ export function TerminalStack({isVisible}: TerminalStackProps) {
                         isVisible={isVisible && !!pane}
                         isSplitPane={splitWorkspaceActive && !!pane}
                         workspaceID={splitWorkspaceActive ? activeWorkspaceID || undefined : undefined}
-                        isInputBroadcastOn={splitWorkspaceActive && !!pane && inputBroadcastOn}
+                        isInputBroadcastOn={inputBroadcastOn}
                         onToggleInputBroadcast={() => {
-                            if (activeWorkspaceID) toggleWorkspaceInputBroadcast(activeWorkspaceID);
+                            if (activeWorkspaceID) toggleInputBroadcast(activeWorkspaceID);
                         }}
                         paneTitle={session.title}
                         layoutStyle={layoutStyle}

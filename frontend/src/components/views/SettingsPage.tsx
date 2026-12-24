@@ -204,6 +204,8 @@ export function SettingsPage() {
         setShowSidebarToggle,
         serverMetrics,
         setServerMetrics,
+        inputBroadcastProtection,
+        setInputBroadcastProtection,
         restoreSessions,
         setRestoreSessions,
         setSelectedHostGroup,
@@ -310,6 +312,16 @@ export function SettingsPage() {
             const current = await SettingsService.GetSettings();
             await SettingsService.SaveSettings(new AppSettings({...current, serverMetrics: enabled}));
             setServerMetrics(enabled);
+        } catch (error) {
+            handleAppError(error);
+        }
+    };
+
+    const changeInputBroadcastProtection = async (enabled: boolean) => {
+        try {
+            const current = await SettingsService.GetSettings();
+            await SettingsService.SaveSettings(new AppSettings({...current, inputBroadcastProtection: enabled}));
+            setInputBroadcastProtection(enabled);
         } catch (error) {
             handleAppError(error);
         }
@@ -605,6 +617,18 @@ export function SettingsPage() {
                             id="restore_sessions-switch"
                             checked={restoreSessions}
                             onCheckedChange={setRestoreSessions}
+                        />
+                    </label>
+
+                    <label htmlFor="input_broadcast_protection-switch" className="flex cursor-pointer items-center justify-between gap-4">
+                        <div className="flex flex-col">
+                            <span className="text-sm font-medium text-foreground">{t("input_broadcast_protection_title")}</span>
+                            <span className="text-xs text-muted-foreground">{t("input_broadcast_protection_desc")}</span>
+                        </div>
+                        <Switch
+                            id="input_broadcast_protection-switch"
+                            checked={inputBroadcastProtection}
+                            onCheckedChange={(checked) => void changeInputBroadcastProtection(checked)}
                         />
                     </label>
 

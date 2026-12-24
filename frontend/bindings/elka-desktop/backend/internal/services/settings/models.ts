@@ -10,6 +10,7 @@ export class AppSettings {
     "showHostGroups": boolean;
     "showSidebarToggle": boolean;
     "serverMetrics": boolean;
+    "inputBroadcastProtection": boolean;
     "hostViewMode": string;
     "groupViewMode": string;
     "appBackgroundColor"?: string;
@@ -48,6 +49,9 @@ export class AppSettings {
         }
         if (!("serverMetrics" in $$source)) {
             this["serverMetrics"] = false;
+        }
+        if (!("inputBroadcastProtection" in $$source)) {
+            this["inputBroadcastProtection"] = true;
         }
         if (!("hostViewMode" in $$source)) {
             this["hostViewMode"] = "";

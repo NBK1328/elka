@@ -37,34 +37,35 @@ type ColorPalette struct {
 }
 
 type AppSettings struct {
-	Language              string         `json:"language"`
-	ShowHostGroups        bool           `json:"showHostGroups"`
-	ShowSidebarToggle     bool           `json:"showSidebarToggle"`
-	ServerMetrics         bool           `json:"serverMetrics"`
-	HostViewMode          string         `json:"hostViewMode"`
-	GroupViewMode         string         `json:"groupViewMode"`
-	AppBackgroundColor    string         `json:"appBackgroundColor,omitempty"`
-	AppForegroundColor    string         `json:"appForegroundColor,omitempty"`
-	AppAccentColor        string         `json:"appAccentColor,omitempty"`
-	AppFontFamily         string         `json:"appFontFamily,omitempty"`
-	TerminalBackground    string         `json:"terminalBackground,omitempty"`
-	TerminalForeground    string         `json:"terminalForeground,omitempty"`
-	TerminalCursor        string         `json:"terminalCursor,omitempty"`
-	TerminalCursorStyle   string         `json:"terminalCursorStyle,omitempty"`
-	TerminalFontFamily    string         `json:"terminalFontFamily,omitempty"`
-	TerminalFontSize      int            `json:"terminalFontSize,omitempty"`
-	TerminalScrollback    int            `json:"terminalScrollback,omitempty"`
-	SplitPaneBorder       string         `json:"splitPaneBorder,omitempty"`
-	SplitPaneHeaderColor  string         `json:"splitPaneHeaderColor,omitempty"`
-	ServerMetricsColor    string         `json:"serverMetricsColor,omitempty"`
-	SidebarColor          string         `json:"sidebarColor,omitempty"`
-	InputColor            string         `json:"inputColor,omitempty"`
-	RingColor             string         `json:"ringColor,omitempty"`
-	SavedPalettes         []ColorPalette `json:"savedPalettes,omitempty"`
-	GroupViewModeVersion  int            `json:"groupViewModeVersion,omitempty"`
-	VaultDirectory        string         `json:"vaultDirectory"`
-	PendingVaultDirectory string         `json:"pendingVaultDirectory,omitempty"`
-	PendingVaultAction    string         `json:"pendingVaultAction,omitempty"`
+	Language                 string         `json:"language"`
+	ShowHostGroups           bool           `json:"showHostGroups"`
+	ShowSidebarToggle        bool           `json:"showSidebarToggle"`
+	ServerMetrics            bool           `json:"serverMetrics"`
+	InputBroadcastProtection bool           `json:"inputBroadcastProtection"`
+	HostViewMode             string         `json:"hostViewMode"`
+	GroupViewMode            string         `json:"groupViewMode"`
+	AppBackgroundColor       string         `json:"appBackgroundColor,omitempty"`
+	AppForegroundColor       string         `json:"appForegroundColor,omitempty"`
+	AppAccentColor           string         `json:"appAccentColor,omitempty"`
+	AppFontFamily            string         `json:"appFontFamily,omitempty"`
+	TerminalBackground       string         `json:"terminalBackground,omitempty"`
+	TerminalForeground       string         `json:"terminalForeground,omitempty"`
+	TerminalCursor           string         `json:"terminalCursor,omitempty"`
+	TerminalCursorStyle      string         `json:"terminalCursorStyle,omitempty"`
+	TerminalFontFamily       string         `json:"terminalFontFamily,omitempty"`
+	TerminalFontSize         int            `json:"terminalFontSize,omitempty"`
+	TerminalScrollback       int            `json:"terminalScrollback,omitempty"`
+	SplitPaneBorder          string         `json:"splitPaneBorder,omitempty"`
+	SplitPaneHeaderColor     string         `json:"splitPaneHeaderColor,omitempty"`
+	ServerMetricsColor       string         `json:"serverMetricsColor,omitempty"`
+	SidebarColor             string         `json:"sidebarColor,omitempty"`
+	InputColor               string         `json:"inputColor,omitempty"`
+	RingColor                string         `json:"ringColor,omitempty"`
+	SavedPalettes            []ColorPalette `json:"savedPalettes,omitempty"`
+	GroupViewModeVersion     int            `json:"groupViewModeVersion,omitempty"`
+	VaultDirectory           string         `json:"vaultDirectory"`
+	PendingVaultDirectory    string         `json:"pendingVaultDirectory,omitempty"`
+	PendingVaultAction       string         `json:"pendingVaultAction,omitempty"`
 }
 
 // Terminal history limits. Every scrollback line costs the terminal three words per column of live
@@ -115,25 +116,26 @@ func (s *SettingsService) GetSettings() (AppSettings, error) {
 	defer s.mutex.Unlock()
 
 	settings := AppSettings{
-		Language:             "en",
-		ShowHostGroups:       true,
-		ShowSidebarToggle:    true,
-		ServerMetrics:        true,
-		HostViewMode:         "cards",
-		GroupViewMode:        "tree",
-		AppBackgroundColor:   "#09090b",
-		AppForegroundColor:   "#fafafa",
-		AppAccentColor:       "#e4e4e7",
-		AppFontFamily:        "Geist Variable",
-		TerminalBackground:   "#09090b",
-		TerminalForeground:   "#fafafa",
-		TerminalCursor:       "#fafafa",
-		TerminalCursorStyle:  "block",
-		TerminalFontFamily:   "Cascadia Code",
-		TerminalFontSize:     14,
-		TerminalScrollback:   DefaultTerminalScrollback,
-		GroupViewModeVersion: 1,
-		VaultDirectory:       s.appDir,
+		Language:                 "en",
+		ShowHostGroups:           true,
+		ShowSidebarToggle:        true,
+		ServerMetrics:            true,
+		InputBroadcastProtection: true,
+		HostViewMode:             "cards",
+		GroupViewMode:            "tree",
+		AppBackgroundColor:       "#09090b",
+		AppForegroundColor:       "#fafafa",
+		AppAccentColor:           "#e4e4e7",
+		AppFontFamily:            "Geist Variable",
+		TerminalBackground:       "#09090b",
+		TerminalForeground:       "#fafafa",
+		TerminalCursor:           "#fafafa",
+		TerminalCursorStyle:      "block",
+		TerminalFontFamily:       "Cascadia Code",
+		TerminalFontSize:         14,
+		TerminalScrollback:       DefaultTerminalScrollback,
+		GroupViewModeVersion:     1,
+		VaultDirectory:           s.appDir,
 	}
 
 	data, err := os.ReadFile(s.configPath)
