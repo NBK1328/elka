@@ -11,7 +11,7 @@ import { createTerminalOptions, normalizeScrollback } from "@/lib/terminalTheme"
 import { ensureTerminalFontLoaded } from "@/lib/terminalFont";
 import { parseAppError } from "@/lib/error";
 import { ErrorCode } from "@/lib/errorCodes";
-import { registerTerminalInput } from "@/lib/terminalInput";
+import { registerTerminalInput, sendTerminalInput } from "@/lib/terminalInput";
 import { attachSessionDragImage } from "@/lib/sessionDrag";
 import { cn, decodeBase64ToUint8Array } from "@/lib/utils";
 import { SSHConnectionConfig, SshService } from "../../../bindings/elka-desktop/backend/internal/services/ssh";
@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenuAction, ContextMenuPanel } from "@/components/layout/ContextMenuAction";
 import { AuthPasswordDialog } from "@/components/terminal/AuthPasswordDialog";
 import { AppEvent } from "@/lib/events.ts";
-import { Columns2, CopyPlus, FolderOpen, LoaderCircle, PanelTopClose, PlugZap, RefreshCw, X } from "lucide-react";
+import { Check, Columns2, CopyPlus, FolderOpen, LoaderCircle, PanelTopClose, PlugZap, RadioTower, RefreshCw, X } from "lucide-react";
 import { SplitPlacement, TERMINAL_SESSION_DRAG_TYPE, paneDropPlacement, useSessionStore } from "@/store/sessionStore";
 import { useUIStore } from "@/store/uiStore";
 
@@ -53,6 +53,22 @@ async function loadTerminalModules() {
 }
 
 type TerminalModules = Awaited<ReturnType<typeof loadTerminalModules>>;
+
+/**
+ * The internal event xterm fires only for input the user produced, right before `onData`.
+ *
+ * Public `onData` also carries answers the parser itself generates for server queries (cursor
+ * position, device attributes, focus state). Those responses must never be broadcast between panes.
+ * xterm 6 keeps this signal private to its core service, so it is read narrowly here and only when
+ * present; the public `onData` API stays the only thing the terminal relies on for normal work.
+ */
+interface TerminalWithUserInputSignal {
+    _core?: {
+        coreService?: {
+            onUserInput?: (listener: () => void) => IDisposable;
+        };
+    };
+}
 
 /**
  * How long a session has to be out of sight before its canvases are handed back, in milliseconds.
@@ -110,6 +126,9 @@ interface TerminalInstanceProps {
     isVisible: boolean;
     isSplitPane?: boolean;
     workspaceID?: string;
+    /** Включено ли в этом разделённом экране дублирование ввода во все панели. */
+    isInputBroadcastOn?: boolean;
+    onToggleInputBroadcast?: () => void;
     paneTitle?: string;
     layoutStyle?: CSSProperties;
     onFocus: () => void;
@@ -169,6 +188,8 @@ export function TerminalInstance({
     isVisible,
     isSplitPane = false,
     workspaceID,
+    isInputBroadcastOn = false,
+    onToggleInputBroadcast,
     paneTitle,
     layoutStyle,
     onFocus,
@@ -514,6 +535,7 @@ export function TerminalInstance({
 
         let cancelled = false;
         let onDataDisposable: IDisposable | null = null;
+        let userInputDisposable: IDisposable | null = null;
         let unregisterInput: (() => void) | null = null;
         const handleFocus = () => onFocusRef.current();
         container.addEventListener("focusin", handleFocus);
@@ -527,9 +549,7 @@ export function TerminalInstance({
                 terminalRef.current?.clearSelection();
             } else {
                 Clipboard.Text().then((text) => {
-                    if (text && isReadyRef.current) {
-                        SshService.Input(sessionId, text).catch(printErrorToTerminal);
-                    }
+                    if (text) sendTerminalInput(sessionId, text);
                 }).catch(console.error);
             }
         };
@@ -647,7 +667,8 @@ export function TerminalInstance({
 
             // Both ordinary typing and the macOS shortcuts end up here, so the session only ever receives
             // what this terminal decided to send, and a sequence does not depend on which element holds
-            // the DOM focus.
+            // the DOM focus. The registered sender writes directly into this pane's SSH session; the
+            // broadcast-aware path picks every pane of the workspace when input broadcast is on.
             const sendInput = (data: string) => {
                 if (!isReadyRef.current) return;
 
@@ -656,7 +677,22 @@ export function TerminalInstance({
                 });
             };
 
-            onDataDisposable = term.onData(sendInput);
+            let expectingUserInput = false;
+            const coreService = (term as unknown as TerminalWithUserInputSignal)._core?.coreService;
+            const tracksUserInput = typeof coreService?.onUserInput === "function";
+            if (coreService?.onUserInput) {
+                userInputDisposable = coreService.onUserInput(() => {
+                    expectingUserInput = true;
+                });
+            }
+
+            onDataDisposable = term.onData((data) => {
+                // onUserInput always fires synchronously just before onData for real keystrokes,
+                // paste and IME input. Everything else came from the parser answering the server.
+                const isUserInput = !tracksUserInput || expectingUserInput;
+                expectingUserInput = false;
+                sendTerminalInput(sessionId, data, isUserInput);
+            });
             unregisterInput = registerTerminalInput(sessionId, sendInput);
 
             if (!hasConnectedRef.current) {
@@ -689,6 +725,7 @@ export function TerminalInstance({
             container.removeEventListener("contextmenu", handleContextMenu);
             container.removeEventListener("focusin", handleFocus);
             unregisterInput?.();
+            userInputDisposable?.dispose();
             onDataDisposable?.dispose();
             // The renderer is owned by the terminal now, which disposes its addons on the way out.
             webglRef.current = null;
@@ -900,6 +937,20 @@ export function TerminalInstance({
                     <div className="flex shrink-0 items-center gap-0.5">
                     <button
                         type="button"
+                        title={t(isInputBroadcastOn ? "broadcast_input_enabled" : "broadcast_input")}
+                        aria-label={t("broadcast_input")}
+                        aria-pressed={isInputBroadcastOn}
+                        data-broadcast-input={isInputBroadcastOn ? "on" : "off"}
+                        onClick={onToggleInputBroadcast}
+                        className={cn(
+                            "flex size-5 items-center justify-center rounded hover:bg-muted",
+                            isInputBroadcastOn && "bg-primary/20 text-primary hover:bg-primary/25"
+                        )}
+                    >
+                        <RadioTower className="size-3.5"/>
+                    </button>
+                    <button
+                        type="button"
                         title={t("detach_pane")}
                         aria-label={t("detach_pane")}
                         onClick={onDetachPane}
@@ -926,6 +977,17 @@ export function TerminalInstance({
                     </ContextMenuAction>
                     <ContextMenuAction onSelect={onDuplicate} className="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent hover:text-accent-foreground">
                         <CopyPlus className="size-4"/>{t("duplicate_tab")}
+                    </ContextMenuAction>
+                    <ContextMenuAction
+                        onSelect={onToggleInputBroadcast}
+                        className={cn(
+                            "flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent hover:text-accent-foreground",
+                            isInputBroadcastOn && "text-primary",
+                        )}
+                    >
+                        <RadioTower className="size-4"/>
+                        <span className="flex-1">{t("broadcast_input")}</span>
+                        {isInputBroadcastOn && <Check className="size-3.5"/>}
                     </ContextMenuAction>
                     <ContextMenuAction onSelect={onDetachPane} className="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent hover:text-accent-foreground">
                         <Columns2 className="size-4"/>{t("remove_from_split")}

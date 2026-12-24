@@ -1,5 +1,7 @@
 {
   "add_to_split": "Add to split view",
+  "broadcast_input": "Broadcast input to all panes",
+  "broadcast_input_enabled": "Broadcast input is on",
   "close_named_tab": "Close {{name}}",
   "close_named_workspace": "Close {{name}}",
   "close_other_tabs": "Close other tabs",

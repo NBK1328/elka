@@ -1,5 +1,7 @@
 {
   "add_to_split": "Добавить в разделённый экран",
+  "broadcast_input": "Дублировать ввод во все окна",
+  "broadcast_input_enabled": "Дублирование ввода включено",
   "close_named_tab": "Закрыть {{name}}",
   "close_named_workspace": "Закрыть «{{name}}»",
   "close_other_tabs": "Закрыть другие вкладки",
