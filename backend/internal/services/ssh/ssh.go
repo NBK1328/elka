@@ -162,7 +162,7 @@ func (s *SshService) Connect(config *SSHConnectionConfig) error {
 			closeForwarders(forwarders)
 			_ = client.Close()
 			closeJumpClients(jumpClients)
-			return apperror.SSHConnectionFailed("failed to start port forwarding", forwardErr)
+			return apperror.SSHConnectionFailed(portForwardFailure(forwardConfig, forwardErr), forwardErr)
 		}
 		forwarders = append(forwarders, forwarder)
 	}
@@ -444,6 +444,22 @@ func newClientConfig(username, password, privateKey, passphrase string) (*ssh.Cl
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         timeout,
 	}, nil
+}
+
+func portForwardFailure(config SSHPortForward, err error) string {
+	listenAddress := config.ListenAddress
+	if strings.TrimSpace(listenAddress) == "" {
+		listenAddress = "127.0.0.1"
+	}
+	message := fmt.Sprintf("failed to start port forwarding %s %s -> %s: %v",
+		config.Mode,
+		net.JoinHostPort(listenAddress, strconv.Itoa(config.ListenPort)),
+		net.JoinHostPort(config.TargetAddress, strconv.Itoa(config.TargetPort)),
+		err)
+	if config.Mode == string(SSHPortForwardRemote) {
+		message += " (remote forwarding requires GatewayPorts clientspecified or yes and AllowTcpForwarding yes in sshd_config, and the listen port must be free on the server)"
+	}
+	return message
 }
 
 func startPortForward(client *ssh.Client, config SSHPortForward) (io.Closer, error) {
