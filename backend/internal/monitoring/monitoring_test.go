@@ -471,12 +471,19 @@ func TestServiceLogEditorWrapsSelectsAndKeepsFullText(t *testing.T) {
 }
 
 func TestLogExportHelpers(t *testing.T) {
-	name := defaultLogExportName("nginx.service")
-	if !strings.HasPrefix(name, "nginx.service-") || !strings.HasSuffix(name, ".log") {
-		t.Fatalf("unexpected default log name: %q", name)
+	if name := defaultLogExportName("nginx.service"); name != "nginx.log" {
+		t.Fatalf("unexpected service log name: %q", name)
 	}
-	if strings.ContainsAny(defaultLogExportName("bad/unit name"), "/ ") {
-		t.Fatalf("default export name must be a safe filename")
+	bad := defaultLogExportName("bad/unit name.service")
+	if bad != "bad_unit_name.log" {
+		t.Fatalf("unexpected sanitized service log name: %q", bad)
+	}
+	if name := defaultContainerLogExportName("abcdef1234567890", "web"); name != "web.log" {
+		t.Fatalf("unexpected container log name: %q", name)
+	}
+	longName := "sedo_jobs.1.pp9lcbbsnvyn@srv-sedo-test2.eivk.mrsk-sk.ru"
+	if name := defaultContainerLogExportName("abcdef1234567890", longName); name != "abcdef123456.log" {
+		t.Fatalf("long container name must fall back to short container ID: %q", name)
 	}
 	if got := appleScriptQuoted(`a"b\c`); got != `"a\"b\\c"` {
 		t.Fatalf("unexpected AppleScript quoting: %s", got)

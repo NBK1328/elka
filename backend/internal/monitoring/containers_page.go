@@ -487,7 +487,7 @@ func (m *monitorApp) exportContainerLog(containerID, name string, tail int) {
 			m.mu.Unlock()
 			m.invalidate()
 		}()
-		path, err := chooseLogExportPath(defaultLogExportName("container-" + name))
+		path, err := chooseLogExportPath(defaultContainerLogExportName(containerID, name))
 		if err != nil {
 			m.setContainerLogActionStatus("Ошибка выбора файла: " + err.Error())
 			return

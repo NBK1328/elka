@@ -46,7 +46,7 @@ func WriteSnapshot(directory, host string, snapshot Snapshot) (SnapshotFiles, er
 		return SnapshotFiles{}, fmt.Errorf("create snapshot directory: %w", err)
 	}
 	now := time.Now()
-	safeHost := sanitizeFilename(host)
+	safeHost := sanitizeExportName(host, 32)
 	if safeHost == "" {
 		safeHost = "server"
 	}
@@ -70,20 +70,6 @@ func WriteSnapshot(directory, host string, snapshot Snapshot) (SnapshotFiles, er
 		return SnapshotFiles{}, err
 	}
 	return files, nil
-}
-
-func sanitizeFilename(value string) string {
-	value = strings.TrimSpace(value)
-	var builder strings.Builder
-	for _, r := range value {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
-			builder.WriteRune(r)
-		default:
-			builder.WriteRune('_')
-		}
-	}
-	return strings.Trim(builder.String(), "._")
 }
 
 func formatPercent(value float64) string {

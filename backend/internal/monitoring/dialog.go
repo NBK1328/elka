@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
-	"time"
 )
 
 // chooseSnapshotDirectory always asks the user for a destination folder through the platform's
@@ -54,13 +53,63 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Ou
 	}
 }
 
-// defaultLogExportName builds a safe filename for the native save dialog.
+// sanitizeExportName turns a service, container or host name into a short filename component.
+// Only letters, digits, hyphen and underscore are kept; dots and other punctuation are replaced.
+func sanitizeExportName(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range value {
+		allowed := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_'
+		if allowed {
+			if r == '_' {
+				if lastUnderscore {
+					continue
+				}
+				lastUnderscore = true
+			} else {
+				lastUnderscore = false
+			}
+			b.WriteRune(r)
+			continue
+		}
+		if !lastUnderscore {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	base := strings.Trim(b.String(), "_-")
+	if limit > 0 && len([]rune(base)) > limit {
+		base = strings.Trim(string([]rune(base)[:limit]), "_-")
+	}
+	return base
+}
+
+// defaultLogExportName builds a short filename for service log export: nginx.log.
 func defaultLogExportName(unit string) string {
-	base := sanitizeFilename(unit)
+	base := sanitizeExportName(unit, 48)
+	lower := strings.ToLower(base)
+	if strings.HasSuffix(lower, "_service") || strings.HasSuffix(lower, "-service") {
+		base = base[:len(base)-len("_service")]
+	}
 	if base == "" {
 		base = "service"
 	}
-	return fmt.Sprintf("%s-%s.log", base, time.Now().Format("20060102-150405"))
+	return base + ".log"
+}
+
+// defaultContainerLogExportName uses the container name when it is short and clean, otherwise the
+// short container ID. There is no timestamp or host suffix in the default file name.
+func defaultContainerLogExportName(containerID, name string) string {
+	base := sanitizeExportName(name, 40)
+	if base != "" && len([]rune(strings.TrimSpace(name))) <= 40 {
+		return base + ".log"
+	}
+	idBase := sanitizeExportName(containerID, 12)
+	if idBase != "" {
+		return idBase + ".log"
+	}
+	return "container.log"
 }
 
 func appleScriptQuoted(value string) string {
@@ -78,7 +127,7 @@ func chooseLogExportPath(defaultName string) (string, error) {
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		script := fmt.Sprintf(`POSIX path of (choose file name with prompt "Куда сохранить лог сервиса?" default name %s)`, appleScriptQuoted(defaultName))
+		script := fmt.Sprintf(`POSIX path of (choose file name with prompt "Куда сохранить лог?" default name %s)`, appleScriptQuoted(defaultName))
 		output, err := exec.Command("osascript", "-e", script).CombinedOutput()
 		if err != nil {
 			text := string(output)
@@ -92,7 +141,7 @@ func chooseLogExportPath(defaultName string) (string, error) {
 		escapedName := strings.ReplaceAll(defaultName, "'", "''")
 		script := fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms
 $dialog = New-Object System.Windows.Forms.SaveFileDialog
-$dialog.Title = 'Куда сохранить лог сервиса?'
+$dialog.Title = 'Куда сохранить лог?'
 $dialog.Filter = 'Лог-файлы (*.log)|*.log|Все файлы (*.*)|*.*'
 $dialog.FileName = '%s'
 if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }`, escapedName)
@@ -105,7 +154,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Ou
 		}
 		return strings.TrimSpace(string(output)), nil
 	default:
-		output, err := exec.Command("zenity", "--file-selection", "--save", "--confirm-overwrite", "--title=Куда сохранить лог сервиса?", "--filename="+defaultName).CombinedOutput()
+		output, err := exec.Command("zenity", "--file-selection", "--save", "--confirm-overwrite", "--title=Куда сохранить лог?", "--filename="+defaultName).CombinedOutput()
 		if err == nil {
 			return strings.TrimSpace(string(output)), nil
 		}
