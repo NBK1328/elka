@@ -301,6 +301,12 @@ func TestAllMonitorPagesLayout(t *testing.T) {
 	m.containers = []Container{{ID: "abc123", Name: "web", Image: "nginx", State: "running", HasStats: true, CPU: 5}}
 	m.selectedContainerID = "abc123"
 	m.selectedContainerName = "web"
+	m.systemProcessesLoaded = true
+	m.systemPortsLoaded = true
+	m.systemTimersLoaded = true
+	m.systemProcesses = []SystemProcess{{PID: 1, User: "root", CPU: 0.5, Memory: 0.1, RSSKB: 12000, State: "Ss", Elapsed: "10:00", Command: "/sbin/init"}}
+	m.systemPorts = []SystemPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, State: "LISTEN", Process: "sshd", PID: 1234}}
+	m.systemTimers = []SystemTimer{{Kind: "systemd", Source: "apt-daily.timer", Schedule: "—", Next: "Wed 2026-01-07 06:00:00 UTC", Last: "—", Target: "apt-daily.service"}}
 	now := time.Now()
 	for i := 0; i < 20; i++ {
 		m.history = append(m.history, Sample{Timestamp: now.UnixMilli(), CPU: 20 + float64(i), Memory: 55, Disk: 40, Cores: 4, Load1: 1.2})
@@ -320,7 +326,7 @@ func TestAllMonitorPagesLayout(t *testing.T) {
 		Constraints: layout.Exact(image.Pt(1280, 860)),
 		Source:      router.Source(),
 	}
-	for tab := 0; tab < 6; tab++ {
+	for tab := 0; tab < len(tabTitles); tab++ {
 		m.activeTab = tab
 		func() {
 			defer func() {

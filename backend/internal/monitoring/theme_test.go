@@ -71,6 +71,12 @@ func TestLightThemeLayoutAllTabs(t *testing.T) {
 	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "theme", Host: "h", AppDir: dir})
 	m.current = Sample{CPU: 12, Memory: 40, Cores: 2}
 	m.hasCurrent = true
+	m.systemProcessesLoaded = true
+	m.systemPortsLoaded = true
+	m.systemTimersLoaded = true
+	m.systemProcesses = []SystemProcess{{PID: 1, User: "root", CPU: 0.5, Memory: 0.1, RSSKB: 12000, State: "Ss", Elapsed: "10:00", Command: "/sbin/init"}}
+	m.systemPorts = []SystemPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, State: "LISTEN", Process: "sshd", PID: 1234}}
+	m.systemTimers = []SystemTimer{{Kind: "cron", Source: "crontab (root)", Schedule: "0 3 * * *", Next: "—", Last: "—", Target: "/usr/bin/backup.sh"}}
 	var ops op.Ops
 	router := new(input.Router)
 	for tab := 0; tab < len(tabTitles); tab++ {

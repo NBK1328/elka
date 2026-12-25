@@ -72,10 +72,22 @@ func TestLayoutEdgeSamples(t *testing.T) {
 		m.history = append(m.history, sample)
 	}
 	m.history = append(m.history, Sample{CPU: 100, IOWait: 100, Load1: 1000, Load5: 1, Load15: 2, Memory: 100, Swap: 100, Disk: 100, Cores: 64, PerCore: cores})
+	m.systemProcessesLoaded = true
+	m.systemPortsLoaded = true
+	m.systemTimersLoaded = true
+	m.systemProcesses = []SystemProcess{
+		{PID: 1, PPID: 0, User: "root", CPU: 0.5, Memory: 0.1, RSSKB: 12000, State: "Ss", Elapsed: "10-02:03:04", Command: "/sbin/init"},
+		{PID: 4242, PPID: 1, User: "www-data", CPU: 12.5, Memory: 3.4, RSSKB: 102400, State: "Sl", Elapsed: "02:15", Command: "nginx: worker process"},
+	}
+	m.systemPorts = []SystemPort{{Protocol: "tcp", Address: "0.0.0.0", Port: 22, State: "LISTEN", Process: "sshd", PID: 1234}, {Protocol: "udp", Address: "127.0.0.53", Port: 53, State: "UNCONN", Process: "systemd-resolve", PID: 700}}
+	m.systemTimers = []SystemTimer{
+		{Kind: "systemd", Source: "apt-daily.timer", Schedule: "—", Next: "Wed 2026-01-07 06:00:00 UTC", Last: "Tue 2026-01-06 06:00:00 UTC", Target: "apt-daily.service"},
+		{Kind: "cron", Source: "crontab (root)", Schedule: "0 3 * * *", Next: "—", Last: "—", Target: "/usr/bin/backup.sh"},
+	}
 	var ops op.Ops
 	router := new(input.Router)
 	gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(980, 640)), Source: router.Source()}
-	for tab := 0; tab < 6; tab++ {
+	for tab := 0; tab < len(tabTitles); tab++ {
 		m.activeTab = tab
 		func() {
 			defer func() {
@@ -86,6 +98,29 @@ func TestLayoutEdgeSamples(t *testing.T) {
 			m.layout(gtx)
 		}()
 	}
+	for subtab := 0; subtab <= 2; subtab++ {
+		m.activeTab = tabSystem
+		m.systemSubtabs = subtab
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("system subtab %d panic: %v", subtab, r)
+				}
+			}()
+			m.layout(gtx)
+		}()
+	}
+	m.activeTab = tabSystem
+	m.systemSubtabs = systemSubtabTimers
+	m.systemSelectedTimerKey = systemTimerKey(m.systemTimers[1])
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("system timer detail panic: %v", r)
+			}
+		}()
+		m.layout(gtx)
+	}()
 	for subtab := 1; subtab <= 2; subtab++ {
 		m.activeTab = tabContainers
 		m.containerSubtabs = subtab

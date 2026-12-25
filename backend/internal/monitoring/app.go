@@ -34,9 +34,10 @@ const (
 	tabTools
 	tabThresholds
 	tabContainers
+	tabSystem
 )
 
-var tabTitles = []string{"Обзор", "Детали", "Сервисы и логи", "Инструменты", "Пороги", "Контейнеры"}
+var tabTitles = []string{"Обзор", "Детали", "Сервисы и логи", "Инструменты", "Пороги", "Контейнеры", "Система"}
 
 var serviceLineOptions = []int{100, 300, 1000, 5000, 10000}
 var serviceFormatOptions = []string{"short-iso", "short", "cat", "json"}
@@ -107,7 +108,7 @@ type monitorApp struct {
 	thresholds Thresholds
 
 	activeTab int
-	tabClicks [6]widget.Clickable
+	tabClicks [7]widget.Clickable
 
 	// Connection and sampling state.
 	status       string
@@ -249,6 +250,51 @@ type monitorApp struct {
 	containerLogSelectAllClick widget.Clickable
 	containerLogExportClick    widget.Clickable
 
+	// System page: processes, listening ports, cron and systemd timers.
+	systemSubtabs              int
+	systemSubtabClicks         [3]widget.Clickable
+	systemRefreshClick         widget.Clickable
+	systemCopyClick            widget.Clickable
+	systemCopyStatus           string
+	systemProcesses            []SystemProcess
+	systemProcessesLoading     bool
+	systemProcessesLoaded      bool
+	systemProcessesError       string
+	systemProcessesGeneration  int
+	systemPorts                []SystemPort
+	systemPortsLoading         bool
+	systemPortsLoaded          bool
+	systemPortsError           string
+	systemPortsGeneration      int
+	systemTimers               []SystemTimer
+	systemTimersLoading        bool
+	systemTimersLoaded         bool
+	systemTimersError          string
+	systemTimersGeneration     int
+	systemProcessFilter        widget.Editor
+	systemPortFilter           widget.Editor
+	systemTimerFilter          widget.Editor
+	systemProcessList          layout.List
+	systemPortList             layout.List
+	systemTimerList            layout.List
+	systemProcessSort          int
+	systemProcessSortDesc      bool
+	systemProcessHeaderClicks  [8]widget.Clickable
+	systemPortSort             int
+	systemPortSortDesc         bool
+	systemPortHeaderClicks     [6]widget.Clickable
+	systemTimerSort            int
+	systemTimerSortDesc        bool
+	systemTimerHeaderClicks    [6]widget.Clickable
+	systemRowClicks            []widget.Clickable
+	systemDetailEditor         widget.Editor
+	systemDetailSource         string
+	systemDetailCopyClick      widget.Clickable
+	systemDetailSelectAllClick widget.Clickable
+	systemSelectedProcessPID   int
+	systemSelectedPortKey      string
+	systemSelectedTimerKey     string
+
 	// Overview time range and sampling frequency.
 	chartRangeEditor     widget.Editor
 	chartRangeStatus     string
@@ -363,6 +409,17 @@ func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowCon
 		containerList:         layout.List{Axis: layout.Vertical},
 		composeList:           layout.List{Axis: layout.Vertical},
 		swarmList:             layout.List{Axis: layout.Vertical},
+		systemProcessFilter:   widget.Editor{SingleLine: true},
+		systemPortFilter:      widget.Editor{SingleLine: true},
+		systemTimerFilter:     widget.Editor{SingleLine: true},
+		systemProcessList:     layout.List{Axis: layout.Vertical},
+		systemPortList:        layout.List{Axis: layout.Vertical},
+		systemTimerList:       layout.List{Axis: layout.Vertical},
+		systemProcessSort:     2,
+		systemProcessSortDesc: true,
+		systemPortSort:        2,
+		systemTimerSort:       1,
+		systemDetailEditor:    newLogEditor(),
 		overviewList:          layout.List{Axis: layout.Vertical},
 		detailsList:           layout.List{Axis: layout.Vertical},
 		servicesList:          layout.List{Axis: layout.Vertical},
@@ -531,6 +588,9 @@ func (m *monitorApp) resetLists() {
 	m.containerList = layout.List{Axis: layout.Vertical}
 	m.composeList = layout.List{Axis: layout.Vertical}
 	m.swarmList = layout.List{Axis: layout.Vertical}
+	m.systemProcessList = layout.List{Axis: layout.Vertical}
+	m.systemPortList = layout.List{Axis: layout.Vertical}
+	m.systemTimerList = layout.List{Axis: layout.Vertical}
 }
 
 func (m *monitorApp) invalidate() {
@@ -825,6 +885,8 @@ func (m *monitorApp) layoutContent(gtx layout.Context) layout.Dimensions {
 		return m.layoutThresholds(gtx)
 	case tabContainers:
 		return m.layoutContainers(gtx)
+	case tabSystem:
+		return m.layoutSystem(gtx)
 	default:
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	}

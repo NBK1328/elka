@@ -704,6 +704,105 @@ func (m *monitorApp) drawTextInRect(gtx layout.Context, value string, rect image
 	trans.Pop()
 }
 
+type chartPlotPoint struct {
+	timestamp int64
+	value     float64
+}
+
+// decimateChartSeries reduces a long sample range to a bounded set of points before drawing.
+// Buckets are aligned to absolute Unix time rather than to the first visible sample, so a sliding
+// time window does not shift the sampling phase on every update (which used to make noisy graphs
+// flicker whenever more than maxPoints samples were visible). Min/max per bucket preserves spikes,
+// and the newest sample is always emitted so the value dot stays on the live edge.
+func decimateChartSeries(history []Sample, spec chartSpec, series int, window chartWindow, maxPoints int) [][]chartPlotPoint {
+	if maxPoints <= 0 {
+		maxPoints = 500
+	}
+	segments := make([][]chartPlotPoint, 0, 1)
+	var current []chartPlotPoint
+	closeSegment := func() {
+		if len(current) > 0 {
+			segments = append(segments, current)
+			current = nil
+		}
+	}
+	appendPoint := func(timestamp int64, value float64) {
+		current = append(current, chartPlotPoint{timestamp: timestamp, value: value})
+	}
+
+	if len(history) <= maxPoints || window.endMs <= window.startMs {
+		for _, sample := range history {
+			values := spec.Series(sample)
+			if series >= len(values) || values[series] < 0 {
+				closeSegment()
+				continue
+			}
+			appendPoint(sample.Timestamp, values[series])
+		}
+		closeSegment()
+		return segments
+	}
+
+	bucketMs := (window.endMs - window.startMs) / int64(maxPoints)
+	if bucketMs < 1 {
+		bucketMs = 1
+	}
+	var currentBucket int64
+	hasBucket := false
+	var minPoint, maxPoint chartPlotPoint
+	flush := func() {
+		if !hasBucket {
+			return
+		}
+		first, second := minPoint, maxPoint
+		if second.timestamp < first.timestamp {
+			first, second = second, first
+		}
+		appendPoint(first.timestamp, first.value)
+		if second.timestamp != first.timestamp || second.value != first.value {
+			appendPoint(second.timestamp, second.value)
+		}
+		hasBucket = false
+	}
+
+	var lastValid chartPlotPoint
+	hasLastValid := false
+	for _, sample := range history {
+		values := spec.Series(sample)
+		if series >= len(values) || values[series] < 0 {
+			flush()
+			hasBucket = false
+			currentBucket = 0
+			closeSegment()
+			hasLastValid = false
+			continue
+		}
+		point := chartPlotPoint{timestamp: sample.Timestamp, value: values[series]}
+		lastValid = point
+		hasLastValid = true
+		bucket := sample.Timestamp / bucketMs
+		if !hasBucket || bucket != currentBucket {
+			flush()
+			currentBucket = bucket
+			minPoint, maxPoint = point, point
+			hasBucket = true
+			continue
+		}
+		if point.value < minPoint.value {
+			minPoint = point
+		}
+		if point.value > maxPoint.value {
+			maxPoint = point
+		}
+	}
+	flush()
+	if hasLastValid && len(current) > 0 && lastValid.timestamp > current[len(current)-1].timestamp {
+		appendPoint(lastValid.timestamp, lastValid.value)
+	}
+	closeSegment()
+	return segments
+}
+
 func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sample, window chartWindow, cores int) layout.Dimensions {
 	size := gtx.Constraints.Max
 	if size.X < gtx.Dp(unit.Dp(140)) || size.Y < gtx.Dp(unit.Dp(120)) {
@@ -878,11 +977,6 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 		return layout.Dimensions{Size: size}
 	}
 
-	maxPoints := 500
-	step := 1
-	if len(history) > maxPoints {
-		step = int(math.Ceil(float64(len(history)) / float64(maxPoints)))
-	}
 	colors := seriesColors(spec)
 	seriesCount := len(spec.Series(history[len(history)-1]))
 	for series := 0; series < seriesCount; series++ {
@@ -890,21 +984,20 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 		path.Begin(gtx.Ops)
 		started := false
 		lastX, lastY := float32(0), float32(0)
-		for i := 0; i < len(history); i += step {
-			values := spec.Series(history[i])
-			if series >= len(values) || values[series] < 0 {
-				started = false
-				continue
+		for _, segment := range decimateChartSeries(history, spec, series, window, 500) {
+			for _, point := range segment {
+				x := xAtTime(point.timestamp)
+				y := yAt(point.value)
+				lastX, lastY = x, y
+				if !started {
+					path.MoveTo(f32.Pt(x, y))
+					started = true
+				} else {
+					path.LineTo(f32.Pt(x, y))
+				}
 			}
-			x := xAtTime(history[i].Timestamp)
-			y := yAt(values[series])
-			lastX, lastY = x, y
-			if !started {
-				path.MoveTo(f32.Pt(x, y))
-				started = true
-			} else {
-				path.LineTo(f32.Pt(x, y))
-			}
+			// A segment ends at a gap in the series; the next segment starts a fresh subpath.
+			started = false
 		}
 		// Always close the path macro, even when every value of this series is unavailable
 		// (for example Swap or Network on a server that does not expose it). Leaving Begin open
