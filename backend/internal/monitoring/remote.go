@@ -23,22 +23,31 @@ func shellQuote(value string) string {
 }
 
 type limitedBuffer struct {
+	mu  sync.Mutex
 	buf bytes.Buffer
 	max int
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.max > 0 {
 		remaining := b.max - b.buf.Len()
 		if remaining <= 0 {
 			return len(p), nil
 		}
 		if len(p) > remaining {
-			b.buf.Write(p[:remaining])
+			_, _ = b.buf.Write(p[:remaining])
 			return len(p), nil
 		}
 	}
 	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // runCommand runs a one-shot command on a fresh SSH channel. The output is bounded because a
@@ -62,9 +71,9 @@ func runCommand(ctx context.Context, client *xssh.Client, command string, limit 
 	case <-ctx.Done():
 		_ = session.Close()
 		<-done
-		return buffer.buf.String(), ctx.Err()
+		return buffer.String(), ctx.Err()
 	case err := <-done:
-		return buffer.buf.String(), err
+		return buffer.String(), err
 	}
 }
 
@@ -205,7 +214,7 @@ func serviceLogsCommand(unit, format string, lines int, follow bool) (string, er
 	if follow {
 		parts = append(parts, "-f")
 	}
-	return strings.Join(parts, " "), nil
+	return strings.Join(parts, " ") + " 2>&1", nil
 }
 
 type ToolRequest struct {

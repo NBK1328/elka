@@ -2,6 +2,14 @@ package monitoring
 
 import (
 	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
 	"gioui.org/f32"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -11,77 +19,27 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
-	"image"
-	"image/color"
-	"math"
-	"sort"
-	"strconv"
-	"strings"
-	"time"
 )
 
-func chartSpecs(c Thresholds) []chartSpec { // ---------------------------------------------------------------------------
-	// Overview dashboard
-	// ---------------------------------------------------------------------------
-	// Range controls are UI state and never locked with the metrics. There is no Apply button:
-	// typing a valid number of minutes updates the graphs immediately.
-	// The summary is always the first block on the overview page.
-	// Disk space is presented as a table, not as a graph. The network plot takes the full row.
-	// buildChartWindow always keeps the graph scaled to the requested number of minutes, regardless of
-	// how much time has passed since the window opened. Points keep their real timestamps on that
-	// fixed time axis; the right edge is "now".
-	// syncChartRangeFromEditor applies a valid number immediately while the user types. There is no
-	// Apply button: the range changes as soon as the text is a valid number of minutes.
-	// Record the label before pushing the offset transform: Gio's text layout records its own
-	// macro while painting glyphs, and nesting that macro inside an active transform stack can
-	// cross a macro boundary and panic on later frames.
-	// Horizontal and vertical grid inside the plot area. Grid lines are kept deliberately subtle so
-	// they never compete with the metric line.
-	// Thresholds are thin dashed lines: visible as reference levels, but not heavy enough to hide
-	// the metric curve drawn on top of them.
-	// Axis captions: Y describes the measured value and unit, X names the time axis. Rectangles are
-	// sized through gtx.Dp so labels stay complete on Retina/HiDPI displays too.
-	// X axis ticks are tied to the selected time window, not to the amount of elapsed data.
-	// Always close the path macro, even when every value of this series is unavailable
-	// (for example Swap or Network on a server that does not expose it). Leaving Begin open
-	// would cross the layout macro boundary and panic on the next layout pop.
-	// A dark halo under the colored line keeps it readable where it crosses grid or
-	// threshold lines.
-	// Two compact columns keep large servers readable without an endless card.
-	// ---------------------------------------------------------------------------
-	// Details page
-	// ---------------------------------------------------------------------------
-
-	return []chartSpec{{Title: "CPU", Unit: "%", Color: "#38bdf8", Warn: c.CPUWarn, Crit: c.CPUCrit, Max: 100, Series: func(s Sample) []float64 {
-		return []float64{s.CPU}
-	}}, {Title: "Memory / Swap", Unit: "%", Color: "#34d399", Warn: c.RAMWarn, Crit: c.RAMCrit, Max: 100, Series: func(s Sample) []float64 {
-		return []float64{s.Memory, s.Swap}
-	}}, {Title: "Load average", Unit: "", Color: "#a78bfa", Warn: c.LoadPerCoreWarn, Crit: c.LoadPerCoreCrit, Series: func(s Sample) []float64 {
-		return []float64{s.Load1, s.Load5, s.Load15}
-	}}, {Title: "IOWait", Unit: "%", Color: "#fb923c", Warn: c.IOWaitWarn, Crit: c.IOWaitCrit, Max: 100, Series: func(s Sample) []float64 {
-		return []float64{s.IOWait}
-	}}, {Title: "Network", Unit: "B/s", Color: "#60a5fa", Series: func(s Sample) []float64 {
-		return []float64{s.NetworkIn, s.NetworkOut}
-	}}, {Title: "Disk await", Unit: "ms", Color: "#fbbf24", Warn: c.DiskAwaitWarn, Crit: c.DiskAwaitCrit, Series: func(s Sample) []float64 {
-		return []float64{s.DiskAwaitMax, s.DiskAwaitAvg}
-	}}, {Title: "Disk throughput", Unit: "B/s", Color: "#34d399", Series: func(s Sample) []float64 {
-		return []float64{s.DiskReadBps, s.DiskWriteBps}
-	}}, {Title: "Disk IOPS", Unit: "ops/s", Color: "#f472b6", Series: func(s Sample) []float64 {
-		return []float64{s.DiskReadIOPS, s.DiskWriteIOPS}
-	}}, {Title: "Network errors / drops", Unit: "/s", Color: "#f87171", Series: func(s Sample) []float64 {
-		return []float64{s.NetworkErrors, s.NetworkDrops}
-	}}, {Title: "PSI pressure", Unit: "%", Color: "#fb7185", Max: 100, Series: func(s Sample) []float64 {
-		return []float64{s.PSICPU, s.PSIMemory, s.PSIIO}
-	}}, {Title: "CPU system / softirq / steal", Unit: "%", Color: "#818cf8", Max: 100, Series: func(s Sample) []float64 {
-		return []float64{s.CPUSystem, s.CPUSoftIRQ, s.CPUSteal}
-	}}, {Title: "Disk queue", Unit: "IO", Color: "#2dd4bf", Series: func(s Sample) []float64 {
-		return []float64{s.DiskQueueMax, s.DiskQueueTotal}
-	}}, {Title: "TCP retransmits / overflows", Unit: "/s", Color: "#f97316", Series: func(s Sample) []float64 {
-		return []float64{s.TCPRetransPerSec, s.TCPListenOverflowsPerSec}
-	}}, {Title: "Memory dirty / writeback", Unit: "B", Color: "#e879f9", Series: func(s Sample) []float64 {
-		return []float64{s.MemDirtyBytes, s.MemWritebackBytes}
-	}}}
+func chartSpecs(c Thresholds) []chartSpec {
+	return []chartSpec{
+		{Title: "CPU", Unit: "%", Color: "#38bdf8", Warn: c.CPUWarn, Crit: c.CPUCrit, Max: 100, Series: func(s Sample) []float64 { return []float64{s.CPU} }},
+		{Title: "Memory / Swap", Unit: "%", Color: "#34d399", Warn: c.RAMWarn, Crit: c.RAMCrit, Max: 100, Series: func(s Sample) []float64 { return []float64{s.Memory, s.Swap} }},
+		{Title: "Load average", Unit: "", Color: "#a78bfa", Warn: c.LoadPerCoreWarn, Crit: c.LoadPerCoreCrit, Series: func(s Sample) []float64 { return []float64{s.Load1, s.Load5, s.Load15} }},
+		{Title: "IOWait", Unit: "%", Color: "#fb923c", Warn: c.IOWaitWarn, Crit: c.IOWaitCrit, Max: 100, Series: func(s Sample) []float64 { return []float64{s.IOWait} }},
+		{Title: "Network", Unit: "B/s", Color: "#60a5fa", Series: func(s Sample) []float64 { return []float64{s.NetworkIn, s.NetworkOut} }},
+		{Title: "Disk await", Unit: "ms", Color: "#fbbf24", Warn: c.DiskAwaitWarn, Crit: c.DiskAwaitCrit, Series: func(s Sample) []float64 { return []float64{s.DiskAwaitMax, s.DiskAwaitAvg} }},
+		{Title: "Disk throughput", Unit: "B/s", Color: "#34d399", Series: func(s Sample) []float64 { return []float64{s.DiskReadBps, s.DiskWriteBps} }},
+		{Title: "Disk IOPS", Unit: "ops/s", Color: "#f472b6", Series: func(s Sample) []float64 { return []float64{s.DiskReadIOPS, s.DiskWriteIOPS} }},
+		{Title: "Network errors / drops", Unit: "/s", Color: "#f87171", Series: func(s Sample) []float64 { return []float64{s.NetworkErrors, s.NetworkDrops} }},
+		{Title: "PSI pressure", Unit: "%", Color: "#fb7185", Max: 100, Series: func(s Sample) []float64 { return []float64{s.PSICPU, s.PSIMemory, s.PSIIO} }},
+		{Title: "CPU system / softirq / steal", Unit: "%", Color: "#818cf8", Max: 100, Series: func(s Sample) []float64 { return []float64{s.CPUSystem, s.CPUSoftIRQ, s.CPUSteal} }},
+		{Title: "Disk queue", Unit: "IO", Color: "#2dd4bf", Series: func(s Sample) []float64 { return []float64{s.DiskQueueMax, s.DiskQueueTotal} }},
+		{Title: "TCP retransmits / overflows", Unit: "/s", Color: "#f97316", Series: func(s Sample) []float64 { return []float64{s.TCPRetransPerSec, s.TCPListenOverflowsPerSec} }},
+		{Title: "Memory dirty / writeback", Unit: "B", Color: "#e879f9", Series: func(s Sample) []float64 { return []float64{s.MemDirtyBytes, s.MemWritebackBytes} }},
+	}
 }
+
 func chartValueText(spec chartSpec, sample Sample) string {
 	switch spec.Title {
 	case "CPU":
@@ -145,6 +103,7 @@ func chartValueText(spec chartSpec, sample Sample) string {
 		return ""
 	}
 }
+
 func chartSubtitle(spec chartSpec, sample Sample, cores int, thresholds Thresholds) string {
 	switch spec.Title {
 	case "CPU":
@@ -182,6 +141,7 @@ func chartSubtitle(spec chartSpec, sample Sample, cores int, thresholds Threshol
 		return ""
 	}
 }
+
 func colorFromHex(value string) color.NRGBA {
 	var r, g, b uint8
 	if _, err := fmt.Sscanf(value, "#%02x%02x%02x", &r, &g, &b); err != nil {
@@ -189,9 +149,15 @@ func colorFromHex(value string) color.NRGBA {
 	}
 	return color.NRGBA{R: r, G: g, B: b, A: 255}
 }
+
 func seriesColors(spec chartSpec) []color.NRGBA {
 	base := colorFromHex(spec.Color)
-	return []color.NRGBA{base, {R: 34, G: 211, B: 238, A: 255}, {R: 250, G: 204, B: 21, A: 255}, {R: 244, G: 114, B: 182, A: 255}}
+	return []color.NRGBA{
+		base,
+		{R: 34, G: 211, B: 238, A: 255},
+		{R: 250, G: 204, B: 21, A: 255},
+		{R: 244, G: 114, B: 182, A: 255},
+	}
 }
 
 type legendItem struct {
@@ -209,33 +175,73 @@ func chartLegend(spec chartSpec, sample Sample, hasCurrent bool) []legendItem {
 	}
 	switch spec.Title {
 	case "Memory / Swap":
-		return []legendItem{{Label: withValue("RAM", formatPercent(sample.Memory)), Color: colors[0]}, {Label: withValue("Swap", formatPercent(sample.Swap)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("RAM", formatPercent(sample.Memory)), Color: colors[0]},
+			{Label: withValue("Swap", formatPercent(sample.Swap)), Color: colors[1]},
+		}
 	case "Load average":
-		return []legendItem{{Label: withValue("1 мин", formatLoad(sample.Load1)), Color: colors[0]}, {Label: withValue("5 мин", formatLoad(sample.Load5)), Color: colors[1]}, {Label: withValue("15 мин", formatLoad(sample.Load15)), Color: colors[2]}}
+		return []legendItem{
+			{Label: withValue("1 мин", formatLoad(sample.Load1)), Color: colors[0]},
+			{Label: withValue("5 мин", formatLoad(sample.Load5)), Color: colors[1]},
+			{Label: withValue("15 мин", formatLoad(sample.Load15)), Color: colors[2]},
+		}
 	case "Network":
-		return []legendItem{{Label: withValue("Входящий", formatRate(sample.NetworkIn)), Color: colors[0]}, {Label: withValue("Исходящий", formatRate(sample.NetworkOut)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("Входящий", formatRate(sample.NetworkIn)), Color: colors[0]},
+			{Label: withValue("Исходящий", formatRate(sample.NetworkOut)), Color: colors[1]},
+		}
 	case "Disk await":
-		return []legendItem{{Label: withValue("макс", fmt.Sprintf("%.1f мс", sample.DiskAwaitMax)), Color: colors[0]}, {Label: withValue("среднее", fmt.Sprintf("%.1f мс", sample.DiskAwaitAvg)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("макс", fmt.Sprintf("%.1f мс", sample.DiskAwaitMax)), Color: colors[0]},
+			{Label: withValue("среднее", fmt.Sprintf("%.1f мс", sample.DiskAwaitAvg)), Color: colors[1]},
+		}
 	case "Disk throughput":
-		return []legendItem{{Label: withValue("Чтение", formatRate(sample.DiskReadBps)), Color: colors[0]}, {Label: withValue("Запись", formatRate(sample.DiskWriteBps)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("Чтение", formatRate(sample.DiskReadBps)), Color: colors[0]},
+			{Label: withValue("Запись", formatRate(sample.DiskWriteBps)), Color: colors[1]},
+		}
 	case "Disk IOPS":
-		return []legendItem{{Label: withValue("Чтение", fmt.Sprintf("%.1f оп/с", sample.DiskReadIOPS)), Color: colors[0]}, {Label: withValue("Запись", fmt.Sprintf("%.1f оп/с", sample.DiskWriteIOPS)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("Чтение", fmt.Sprintf("%.1f оп/с", sample.DiskReadIOPS)), Color: colors[0]},
+			{Label: withValue("Запись", fmt.Sprintf("%.1f оп/с", sample.DiskWriteIOPS)), Color: colors[1]},
+		}
 	case "Network errors / drops":
-		return []legendItem{{Label: withValue("Ошибки", fmt.Sprintf("%.1f/с", sample.NetworkErrors)), Color: colors[0]}, {Label: withValue("Потери", fmt.Sprintf("%.1f/с", sample.NetworkDrops)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("Ошибки", fmt.Sprintf("%.1f/с", sample.NetworkErrors)), Color: colors[0]},
+			{Label: withValue("Потери", fmt.Sprintf("%.1f/с", sample.NetworkDrops)), Color: colors[1]},
+		}
 	case "PSI pressure":
-		return []legendItem{{Label: withValue("CPU", formatPercent(sample.PSICPU)), Color: colors[0]}, {Label: withValue("Память", formatPercent(sample.PSIMemory)), Color: colors[1]}, {Label: withValue("Диск", formatPercent(sample.PSIIO)), Color: colors[2]}}
+		return []legendItem{
+			{Label: withValue("CPU", formatPercent(sample.PSICPU)), Color: colors[0]},
+			{Label: withValue("Память", formatPercent(sample.PSIMemory)), Color: colors[1]},
+			{Label: withValue("Диск", formatPercent(sample.PSIIO)), Color: colors[2]},
+		}
 	case "CPU system / softirq / steal":
-		return []legendItem{{Label: withValue("System", formatPercent(sample.CPUSystem)), Color: colors[0]}, {Label: withValue("SoftIRQ", formatPercent(sample.CPUSoftIRQ)), Color: colors[1]}, {Label: withValue("Steal", formatPercent(sample.CPUSteal)), Color: colors[2]}}
+		return []legendItem{
+			{Label: withValue("System", formatPercent(sample.CPUSystem)), Color: colors[0]},
+			{Label: withValue("SoftIRQ", formatPercent(sample.CPUSoftIRQ)), Color: colors[1]},
+			{Label: withValue("Steal", formatPercent(sample.CPUSteal)), Color: colors[2]},
+		}
 	case "Disk queue":
-		return []legendItem{{Label: withValue("Макс", formatCount(sample.DiskQueueMax)), Color: colors[0]}, {Label: withValue("Всего", formatCount(sample.DiskQueueTotal)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("Макс", formatCount(sample.DiskQueueMax)), Color: colors[0]},
+			{Label: withValue("Всего", formatCount(sample.DiskQueueTotal)), Color: colors[1]},
+		}
 	case "TCP retransmits / overflows":
-		return []legendItem{{Label: withValue("Retransmits", formatPerSecond(sample.TCPRetransPerSec)), Color: colors[0]}, {Label: withValue("Listen overflows", formatPerSecond(sample.TCPListenOverflowsPerSec)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("Retransmits", formatPerSecond(sample.TCPRetransPerSec)), Color: colors[0]},
+			{Label: withValue("Listen overflows", formatPerSecond(sample.TCPListenOverflowsPerSec)), Color: colors[1]},
+		}
 	case "Memory dirty / writeback":
-		return []legendItem{{Label: withValue("Dirty", formatBytes(sample.MemDirtyBytes)), Color: colors[0]}, {Label: withValue("Writeback", formatBytes(sample.MemWritebackBytes)), Color: colors[1]}}
+		return []legendItem{
+			{Label: withValue("Dirty", formatBytes(sample.MemDirtyBytes)), Color: colors[0]},
+			{Label: withValue("Writeback", formatBytes(sample.MemWritebackBytes)), Color: colors[1]},
+		}
 	default:
 		return nil
 	}
 }
+
 func chartStatus(spec chartSpec, sample Sample, cores int) string {
 	value := 0.0
 	switch spec.Title {
@@ -268,6 +274,11 @@ func chartStatus(spec chartSpec, sample Sample, cores int) string {
 	}
 	return "ok"
 }
+
+// ---------------------------------------------------------------------------
+// Overview dashboard
+// ---------------------------------------------------------------------------
+
 func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 	m.syncChartRangeFromEditor()
 	for index, option := range sampleIntervalOptions {
@@ -275,67 +286,88 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 			m.setSampleInterval(option)
 		}
 	}
+	// Range controls are UI state and never locked with the metrics. There is no Apply button:
+	// typing a valid number of minutes updates the graphs immediately.
 	rangeBar := func(gtx layout.Context) layout.Dimensions {
 		return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Показывать за:", 13, colorMuted)
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					gtx.Constraints.Min.X = gtx.Dp(unit.Dp(64))
-					gtx.Constraints.Max.X = gtx.Constraints.Min.X
-					return m.editor(gtx, &m.chartRangeEditor, "5")
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "минут", 13, colorMuted)
-					})
-				}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					status := m.chartRangeStatus
-					colorStatus := colorMuted
-					if status == "" {
-						status = fmt.Sprintf("Окно графика: %s мин · в буфере: %d точек · интервал %d с", formatMinutes(m.chartMinutes), len(m.history), m.sampleInterval)
-					} else {
-						colorStatus = colorWarn
-					}
-					label := material.Label(m.theme, 12, status)
-					label.Color = colorStatus
-					label.Alignment = text.End
-					label.MaxLines = 1
-					return label.Layout(gtx)
-				}))
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "Частота измерений:", 13, colorMuted)
-					})}
-					for index, option := range sampleIntervalOptions {
-						index := index
-						option := option
-						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Left: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return m.optionButton(gtx, &m.sampleIntervalClicks[index], fmt.Sprintf("%d с", option), m.sampleInterval == option)
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, "Показывать за:", 13, colorMuted)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Dp(unit.Dp(64))
+							gtx.Constraints.Max.X = gtx.Constraints.Min.X
+							return m.editor(gtx, &m.chartRangeEditor, "5")
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return m.label(gtx, "минут", 13, colorMuted)
 							})
-						}))
-					}
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
-				})
-			}))
+						}),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							status := m.chartRangeStatus
+							colorStatus := colorMuted
+							if status == "" {
+								status = fmt.Sprintf("Окно графика: %s мин · в буфере: %d точек · интервал %d с", formatMinutes(m.chartMinutes), len(m.history), m.sampleInterval)
+							} else {
+								colorStatus = colorWarn
+							}
+							label := material.Label(m.theme, 12, status)
+							label.Color = colorStatus
+							label.Alignment = text.End
+							label.MaxLines = 1
+							return label.Layout(gtx)
+						}),
+					)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						children := []layout.FlexChild{
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return m.label(gtx, "Частота измерений:", 13, colorMuted)
+							}),
+						}
+						for index, option := range sampleIntervalOptions {
+							index := index
+							option := option
+							children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Left: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return m.optionButton(gtx, &m.sampleIntervalClicks[index], fmt.Sprintf("%d с", option), m.sampleInterval == option)
+								})
+							}))
+						}
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+					})
+				}),
+			)
 		})
 	}
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.lastError != "" && len(m.history) == 0 {
 		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(rangeBar), layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "Нет данных мониторинга", 17, colorFg)
-					}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, m.lastError, 14, colorCrit)
-					}))
-				})
-			}))
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(rangeBar),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return m.label(gtx, "Нет данных мониторинга", 17, colorFg)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return m.label(gtx, m.lastError, 14, colorCrit)
+							}),
+						)
+					})
+				}),
+			)
 		})
 	}
+
 	thresholds := m.thresholds
 	windowEnd := time.Now().UnixMilli()
 	history, chartWindow := buildChartWindow(m.history, m.chartMinutes, windowEnd)
@@ -350,49 +382,71 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 	for _, spec := range specs {
 		byTitle[spec.Title] = spec
 	}
+
 	chart := func(title string) layout.Widget {
 		spec := byTitle[title]
 		return func(gtx layout.Context) layout.Dimensions {
 			return m.chartCard(gtx, spec, history, chartWindow, current, hasCurrent, cores, thresholds)
 		}
 	}
-	rows := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return m.factsCard(gtx, current, hasCurrent)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.usersCard(gtx, current, hasCurrent)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, chart("CPU"), chart("Memory / Swap"))
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, chart("Load average"), chart("IOWait"))
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, chart("Disk await"), chart("Disk throughput"))
-	}, func(gtx layout.Context) layout.Dimensions {
-		return chart("Network")(gtx)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, chart("Disk IOPS"), chart("Network errors / drops"))
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, chart("PSI pressure"), chart("CPU system / softirq / steal"))
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, chart("Disk queue"), chart("TCP retransmits / overflows"))
-	}, func(gtx layout.Context) layout.Dimensions {
-		return chart("Memory dirty / writeback")(gtx)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.extraMetricsCard(gtx, current, hasCurrent)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, func(gtx layout.Context) layout.Dimensions {
-			return m.coresCard(gtx, current, hasCurrent, cores, thresholds, false)
-		}, func(gtx layout.Context) layout.Dimensions {
-			return m.disksCard(gtx, current, hasCurrent, thresholds)
-		})
-	}}
+
+	rows := []layout.Widget{
+		// The summary is always the first block on the overview page.
+		func(gtx layout.Context) layout.Dimensions {
+			return m.factsCard(gtx, current, hasCurrent)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.usersCard(gtx, current, hasCurrent)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("CPU"), chart("Memory / Swap"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("Load average"), chart("IOWait"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("Disk await"), chart("Disk throughput"))
+		},
+		// Disk space is presented as a table, not as a graph. The network plot takes the full row.
+		func(gtx layout.Context) layout.Dimensions {
+			return chart("Network")(gtx)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("Disk IOPS"), chart("Network errors / drops"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("PSI pressure"), chart("CPU system / softirq / steal"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("Disk queue"), chart("TCP retransmits / overflows"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return chart("Memory dirty / writeback")(gtx)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.extraMetricsCard(gtx, current, hasCurrent)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx,
+				func(gtx layout.Context) layout.Dimensions {
+					return m.coresCard(gtx, current, hasCurrent, cores, thresholds, false)
+				},
+				func(gtx layout.Context) layout.Dimensions { return m.disksCard(gtx, current, hasCurrent, thresholds) },
+			)
+		},
+	}
+
 	return layout.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, rangeBar)
-		}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return m.overviewList.Layout(gtx, len(rows), func(gtx layout.Context, index int) layout.Dimensions {
-				return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, rows[index])
-			})
-		}))
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, rangeBar)
+			}),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return m.overviewList.Layout(gtx, len(rows), func(gtx layout.Context, index int) layout.Dimensions {
+					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, rows[index])
+				})
+			}),
+		)
 	})
 }
 
@@ -401,6 +455,9 @@ type chartWindow struct {
 	endMs   int64
 }
 
+// buildChartWindow always keeps the graph scaled to the requested number of minutes, regardless of
+// how much time has passed since the window opened. Points keep their real timestamps on that
+// fixed time axis; the right edge is "now".
 func buildChartWindow(history []Sample, minutes float64, endMs int64) ([]Sample, chartWindow) {
 	if minutes <= 0 {
 		minutes = 5
@@ -412,6 +469,7 @@ func buildChartWindow(history []Sample, minutes float64, endMs int64) ([]Sample,
 	}
 	return history[start:], chartWindow{startMs: startMs, endMs: endMs}
 }
+
 func coreNumber(name string, fallback int) int {
 	var number int
 	if _, err := fmt.Sscanf(name, "cpu%d", &number); err == nil {
@@ -420,6 +478,8 @@ func coreNumber(name string, fallback int) int {
 	return fallback
 }
 
+// syncChartRangeFromEditor applies a valid number immediately while the user types. There is no
+// Apply button: the range changes as soon as the text is a valid number of minutes.
 func (m *monitorApp) syncChartRangeFromEditor() {
 	minutes, err := strconv.ParseFloat(strings.TrimSpace(m.chartRangeEditor.Text()), 64)
 	if err != nil || math.IsNaN(minutes) || math.IsInf(minutes, 0) || minutes < 1 || minutes > 1440 {
@@ -443,12 +503,14 @@ func (m *monitorApp) syncChartRangeFromEditor() {
 		m.invalidate()
 	}
 }
+
 func formatMinutes(minutes float64) string {
 	if minutes == math.Trunc(minutes) {
 		return fmt.Sprintf("%.0f", minutes)
 	}
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", minutes), "0"), ".")
 }
+
 func filterHistoryRange(history []Sample, minutes float64) []Sample {
 	if len(history) == 0 || minutes <= 0 {
 		return history
@@ -456,9 +518,14 @@ func filterHistoryRange(history []Sample, minutes float64) []Sample {
 	visible, _ := buildChartWindow(history, minutes, history[len(history)-1].Timestamp)
 	return visible
 }
+
 func (m *monitorApp) dashboardRow(gtx layout.Context, left, right layout.Widget) layout.Dimensions {
-	return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(10))}.Layout(gtx, layout.Flexed(1, left), layout.Flexed(1, right))
+	return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(10))}.Layout(gtx,
+		layout.Flexed(1, left),
+		layout.Flexed(1, right),
+	)
 }
+
 func (m *monitorApp) chartCard(gtx layout.Context, spec chartSpec, history []Sample, window chartWindow, current Sample, hasCurrent bool, cores int, thresholds Thresholds) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
 		children := make([]layout.FlexChild, 0, 6)
@@ -474,11 +541,14 @@ func (m *monitorApp) chartCard(gtx layout.Context, spec chartSpec, history []Sam
 					valueColor = colorWarn
 				}
 			}
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, spec.Title, 15, colorFg)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, valueText, 19, valueColor)
-			}))
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, spec.Title, 15, colorFg)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, valueText, 19, valueColor)
+				}),
+			)
 		}))
 		if legend := chartLegend(spec, current, hasCurrent); len(legend) > 0 {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -507,31 +577,36 @@ func (m *monitorApp) chartCard(gtx layout.Context, spec chartSpec, history []Sam
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) legendRow(gtx layout.Context, items []legendItem) layout.Dimensions {
 	children := make([]layout.FlexChild, 0, len(items))
 	for _, item := range items {
 		item := item
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					size := gtx.Dp(unit.Dp(9))
-					gtx.Constraints.Min = image.Pt(size, size)
-					gtx.Constraints.Max = image.Pt(size, size)
-					paint.FillShape(gtx.Ops, item.Color, clip.UniformRRect(image.Rect(0, 0, size, size), size/2).Op(gtx.Ops))
-					return layout.Dimensions{Size: image.Pt(size, size)}
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						label := material.Label(m.theme, 13, item.Label)
-						label.Color = colorFg
-						label.MaxLines = 1
-						return label.Layout(gtx)
-					})
-				}))
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						size := gtx.Dp(unit.Dp(9))
+						gtx.Constraints.Min = image.Pt(size, size)
+						gtx.Constraints.Max = image.Pt(size, size)
+						paint.FillShape(gtx.Ops, item.Color, clip.UniformRRect(image.Rect(0, 0, size, size), size/2).Op(gtx.Ops))
+						return layout.Dimensions{Size: image.Pt(size, size)}
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							label := material.Label(m.theme, 13, item.Label)
+							label.Color = colorFg
+							label.MaxLines = 1
+							return label.Layout(gtx)
+						})
+					}),
+				)
 			})
 		}))
 	}
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 }
+
 func chartAxisCaption(spec chartSpec) string {
 	switch spec.Title {
 	case "CPU":
@@ -568,6 +643,7 @@ func chartAxisCaption(spec chartSpec) string {
 		return spec.Title
 	}
 }
+
 func formatAxisValue(value float64, unit string) string {
 	switch unit {
 	case "%":
@@ -593,12 +669,16 @@ func formatAxisValue(value float64, unit string) string {
 		return fmt.Sprintf("%.2f", value)
 	}
 }
+
 func (m *monitorApp) drawTextInRect(gtx layout.Context, value string, rect image.Rectangle, size unit.Sp, col color.NRGBA, align text.Alignment) {
 	if value == "" || rect.Dx() <= 0 || rect.Dy() <= 0 {
 		return
 	}
 	cgtx := gtx
 	cgtx.Constraints = layout.Exact(rect.Size())
+	// Record the label before pushing the offset transform: Gio's text layout records its own
+	// macro while painting glyphs, and nesting that macro inside an active transform stack can
+	// cross a macro boundary and panic on later frames.
 	macro := op.Record(gtx.Ops)
 	label := material.Label(m.theme, size, value)
 	label.Color = col
@@ -610,6 +690,7 @@ func (m *monitorApp) drawTextInRect(gtx layout.Context, value string, rect image
 	call.Add(gtx.Ops)
 	trans.Pop()
 }
+
 func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sample, window chartWindow, cores int) layout.Dimensions {
 	size := gtx.Constraints.Max
 	if size.X < gtx.Dp(unit.Dp(140)) || size.Y < gtx.Dp(unit.Dp(120)) {
@@ -617,6 +698,7 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	}
 	width, height := float32(size.X), float32(size.Y)
 	paint.FillShape(gtx.Ops, colorBg, clip.UniformRRect(image.Rectangle{Max: size}, gtx.Dp(unit.Dp(6))).Op(gtx.Ops))
+
 	leftMargin := float32(gtx.Dp(unit.Dp(70)))
 	rightMargin := float32(gtx.Dp(unit.Dp(12)))
 	topMargin := float32(gtx.Dp(unit.Dp(28)))
@@ -626,6 +708,7 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	if plotW <= 2 || plotH <= 2 {
 		return layout.Dimensions{Size: size}
 	}
+
 	scale := 1.0
 	if spec.Title == "Load average" && cores > 0 {
 		scale = float64(cores)
@@ -669,18 +752,30 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 		}
 		return leftMargin + float32(fraction)*plotW
 	}
+
 	gridThickness := gtx.Dp(unit.Dp(1))
 	if gridThickness < 1 {
 		gridThickness = 1
 	}
+	// Horizontal and vertical grid inside the plot area. Grid lines are kept deliberately subtle so
+	// they never compete with the metric line.
 	for i := 0; i <= 4; i++ {
 		y := int(topMargin + plotH*float32(i)/4)
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 32, G: 32, B: 36, A: 255}, clip.Rect{Min: image.Pt(int(leftMargin), y), Max: image.Pt(int(width-rightMargin), y+gridThickness)}.Op())
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 32, G: 32, B: 36, A: 255}, clip.Rect{
+			Min: image.Pt(int(leftMargin), y),
+			Max: image.Pt(int(width-rightMargin), y+gridThickness),
+		}.Op())
 	}
 	for i := 0; i <= 3; i++ {
 		x := int(leftMargin + plotW*float32(i)/3)
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 25, G: 25, B: 28, A: 255}, clip.Rect{Min: image.Pt(x, int(topMargin)), Max: image.Pt(x+gridThickness, int(height-bottomMargin))}.Op())
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 25, G: 25, B: 28, A: 255}, clip.Rect{
+			Min: image.Pt(x, int(topMargin)),
+			Max: image.Pt(x+gridThickness, int(height-bottomMargin)),
+		}.Op())
 	}
+
+	// Thresholds are thin dashed lines: visible as reference levels, but not heavy enough to hide
+	// the metric curve drawn on top of them.
 	drawThreshold := func(value float64, col color.NRGBA) {
 		if value <= 0 {
 			return
@@ -707,14 +802,21 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 			if end > width-rightMargin {
 				end = width - rightMargin
 			}
-			paint.FillShape(gtx.Ops, col, clip.Rect{Min: image.Pt(int(x), int(y)), Max: image.Pt(int(end), int(y)+thickness)}.Op())
+			paint.FillShape(gtx.Ops, col, clip.Rect{
+				Min: image.Pt(int(x), int(y)),
+				Max: image.Pt(int(end), int(y)+thickness),
+			}.Op())
 		}
 	}
 	drawThreshold(spec.Warn*scale, colorWarn)
 	drawThreshold(spec.Crit*scale, colorCrit)
+
+	// Axis captions: Y describes the measured value and unit, X names the time axis. Rectangles are
+	// sized through gtx.Dp so labels stay complete on Retina/HiDPI displays too.
 	captionH := gtx.Dp(unit.Dp(18))
 	m.drawTextInRect(gtx, chartAxisCaption(spec), image.Rect(2, 0, int(width/2), captionH), 11, colorMuted, text.Start)
 	m.drawTextInRect(gtx, "время", image.Rect(int(width/2), 0, int(width)-2, captionH), 11, colorMuted, text.End)
+
 	tickH := gtx.Dp(unit.Dp(16))
 	for i := 0; i <= 4; i++ {
 		y := float32(int(topMargin + plotH*float32(i)/4))
@@ -722,6 +824,8 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 		rect := image.Rect(0, int(y)-tickH/2, int(leftMargin)-gtx.Dp(unit.Dp(6)), int(y)+tickH/2)
 		m.drawTextInRect(gtx, formatAxisValue(value, spec.Unit), rect, 11, colorMuted, text.End)
 	}
+
+	// X axis ticks are tied to the selected time window, not to the amount of elapsed data.
 	labelH := gtx.Dp(unit.Dp(18))
 	labelW := gtx.Dp(unit.Dp(96))
 	labelTop := int(height-bottomMargin) + gtx.Dp(unit.Dp(4))
@@ -753,12 +857,14 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 		}
 		m.drawTextInRect(gtx, textValue, rect, 11, colorMuted, align)
 	}
+
 	if len(history) == 0 {
 		emptyH := gtx.Dp(unit.Dp(18))
 		midY := int(topMargin + plotH/2)
 		m.drawTextInRect(gtx, "нет данных за выбранный период", image.Rect(int(leftMargin), midY-emptyH/2, int(width-rightMargin), midY+emptyH/2), 12, colorMuted, text.Middle)
 		return layout.Dimensions{Size: size}
 	}
+
 	maxPoints := 500
 	step := 1
 	if len(history) > maxPoints {
@@ -787,8 +893,13 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 				path.LineTo(f32.Pt(x, y))
 			}
 		}
+		// Always close the path macro, even when every value of this series is unavailable
+		// (for example Swap or Network on a server that does not expose it). Leaving Begin open
+		// would cross the layout macro boundary and panic on the next layout pop.
 		pathSpec := path.End()
 		if started {
+			// A dark halo under the colored line keeps it readable where it crosses grid or
+			// threshold lines.
 			haloWidth := float32(gtx.Dp(unit.Dp(4)))
 			lineWidth := float32(gtx.Dp(unit.Dp(2)))
 			if haloWidth < 3 {
@@ -827,11 +938,14 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	}
 	return layout.Dimensions{Size: size}
 }
+
 func (m *monitorApp) coresCard(gtx layout.Context, sample Sample, hasCurrent bool, cores int, thresholds Thresholds, interactive bool) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, fmt.Sprintf("CPU по ядрам · %d", cores), 15, colorFg)
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, fmt.Sprintf("CPU по ядрам · %d", cores), 15, colorFg)
+			}),
+		}
 		if interactive {
 			if len(sample.PerCore) > 0 {
 				for len(m.coreClicks) < len(sample.PerCore) && len(m.coreClicks) < 512 {
@@ -855,6 +969,7 @@ func (m *monitorApp) coresCard(gtx layout.Context, sample Sample, hasCurrent boo
 			if limit > 24 {
 				limit = 24
 			}
+			// Two compact columns keep large servers readable without an endless card.
 			rowsCount := (limit + 1) / 2
 			for row := 0; row < rowsCount; row++ {
 				row := row
@@ -870,20 +985,24 @@ func (m *monitorApp) coresCard(gtx layout.Context, sample Sample, hasCurrent boo
 									col = colorWarn
 								}
 								rowWidget := func(gtx layout.Context) layout.Dimensions {
-									return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
-										gtx.Constraints.Max.X = gtx.Constraints.Min.X
-										return m.label(gtx, core.Name, 12, colorMuted)
-									}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-										return m.progressBar(gtx, core.CPU, col)
-									}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
-										gtx.Constraints.Max.X = gtx.Constraints.Min.X
-										label := material.Label(m.theme, 12, formatPercent(core.CPU))
-										label.Color = colorFg
-										label.Alignment = text.End
-										return label.Layout(gtx)
-									}))
+									return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
+											gtx.Constraints.Max.X = gtx.Constraints.Min.X
+											return m.label(gtx, core.Name, 12, colorMuted)
+										}),
+										layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+											return m.progressBar(gtx, core.CPU, col)
+										}),
+										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+											gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
+											gtx.Constraints.Max.X = gtx.Constraints.Min.X
+											label := material.Label(m.theme, 12, formatPercent(core.CPU))
+											label.Color = colorFg
+											label.Alignment = text.End
+											return label.Layout(gtx)
+										}),
+									)
 								}
 								if interactive && index < len(m.coreClicks) {
 									click := &m.coreClicks[index]
@@ -892,20 +1011,24 @@ func (m *monitorApp) coresCard(gtx layout.Context, sample Sample, hasCurrent boo
 									}
 									rowWidget = func(gtx layout.Context) layout.Dimensions {
 										return material.Clickable(gtx, click, func(gtx layout.Context) layout.Dimensions {
-											return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
-												gtx.Constraints.Max.X = gtx.Constraints.Min.X
-												return m.label(gtx, core.Name, 12, colorMuted)
-											}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-												return m.progressBar(gtx, core.CPU, col)
-											}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
-												gtx.Constraints.Max.X = gtx.Constraints.Min.X
-												label := material.Label(m.theme, 12, formatPercent(core.CPU))
-												label.Color = colorFg
-												label.Alignment = text.End
-												return label.Layout(gtx)
-											}))
+											return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
+													gtx.Constraints.Max.X = gtx.Constraints.Min.X
+													return m.label(gtx, core.Name, 12, colorMuted)
+												}),
+												layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+													return m.progressBar(gtx, core.CPU, col)
+												}),
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													gtx.Constraints.Min.X = gtx.Dp(unit.Dp(42))
+													gtx.Constraints.Max.X = gtx.Constraints.Min.X
+													label := material.Label(m.theme, 12, formatPercent(core.CPU))
+													label.Color = colorFg
+													label.Alignment = text.End
+													return label.Layout(gtx)
+												}),
+											)
 										})
 									}
 								}
@@ -917,7 +1040,10 @@ func (m *monitorApp) coresCard(gtx layout.Context, sample Sample, hasCurrent boo
 						if right >= limit {
 							return coreWidget(left)(gtx)
 						}
-						return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(14))}.Layout(gtx, layout.Flexed(1, coreWidget(left)), layout.Flexed(1, coreWidget(right)))
+						return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(14))}.Layout(gtx,
+							layout.Flexed(1, coreWidget(left)),
+							layout.Flexed(1, coreWidget(right)),
+						)
 					})
 				}))
 			}
@@ -932,11 +1058,14 @@ func (m *monitorApp) coresCard(gtx layout.Context, sample Sample, hasCurrent boo
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) disksCard(gtx layout.Context, sample Sample, hasCurrent bool, thresholds Thresholds) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Файловые системы · место и inode", 15, colorFg)
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Файловые системы · место и inode", 15, colorFg)
+			}),
+		}
 		if !hasCurrent || len(sample.Disks) == 0 {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -976,31 +1105,38 @@ func (m *monitorApp) disksCard(gtx layout.Context, sample Sample, hasCurrent boo
 				}
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-								label := material.Label(m.theme, 13, disk.Mount)
-								label.Color = colorFg
-								label.MaxLines = 1
-								return label.Layout(gtx)
-							}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, fmt.Sprintf("свободно %s из %s · %s", formatBytes(freeBytes), formatBytes(disk.TotalBytes), formatPercent(disk.Percent)), 12, colorMuted)
-							}))
-						}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Top: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return m.progressBar(gtx, disk.Percent, col)
-							})
-						}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							inode, exists := inodeByMount[disk.Mount]
-							if !exists {
-								return layout.Dimensions{}
-							}
-							return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								label := material.Label(m.theme, 12, fmt.Sprintf("inode: %s · занято %.0f из %.0f", formatPercent(inode.Percent), inode.Used, inode.Total))
-								label.Color = colorMuted
-								label.MaxLines = 1
-								return label.Layout(gtx)
-							})
-						}))
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+									layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+										label := material.Label(m.theme, 13, disk.Mount)
+										label.Color = colorFg
+										label.MaxLines = 1
+										return label.Layout(gtx)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return m.label(gtx, fmt.Sprintf("свободно %s из %s · %s", formatBytes(freeBytes), formatBytes(disk.TotalBytes), formatPercent(disk.Percent)), 12, colorMuted)
+									}),
+								)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Top: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return m.progressBar(gtx, disk.Percent, col)
+								})
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								inode, exists := inodeByMount[disk.Mount]
+								if !exists {
+									return layout.Dimensions{}
+								}
+								return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									label := material.Label(m.theme, 12, fmt.Sprintf("inode: %s · занято %.0f из %.0f", formatPercent(inode.Percent), inode.Used, inode.Total))
+									label.Color = colorMuted
+									label.MaxLines = 1
+									return label.Layout(gtx)
+								})
+							}),
+						)
 					})
 				}))
 			}
@@ -1015,11 +1151,14 @@ func (m *monitorApp) disksCard(gtx layout.Context, sample Sample, hasCurrent boo
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) inodesCard(gtx layout.Context, sample Sample, hasCurrent bool, thresholds Thresholds) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Использование inode по разделам", 15, colorFg)
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Использование inode по разделам", 15, colorFg)
+			}),
+		}
 		if !hasCurrent || len(sample.Inodes) == 0 {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1040,15 +1179,12 @@ func (m *monitorApp) inodesCard(gtx layout.Context, sample Sample, hasCurrent bo
 		})
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, layout.Flexed(2, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Раздел", 12, colorMuted)
-				}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Занято", 12, colorMuted)
-				}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Всего", 12, colorMuted)
-				}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "inode", 12, colorMuted)
-				}))
+				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+					layout.Flexed(2, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, "Раздел", 12, colorMuted) }),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, "Занято", 12, colorMuted) }),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, "Всего", 12, colorMuted) }),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, "inode", 12, colorMuted) }),
+				)
 			})
 		}))
 		limit := len(inodes)
@@ -1065,18 +1201,23 @@ func (m *monitorApp) inodesCard(gtx layout.Context, sample Sample, hasCurrent bo
 			}
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Flexed(2, func(gtx layout.Context) layout.Dimensions {
-						label := material.Label(m.theme, 13, inode.Mount)
-						label.Color = colorFg
-						label.MaxLines = 1
-						return label.Layout(gtx)
-					}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, fmt.Sprintf("%.0f", inode.Used), 13, colorFg)
-					}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, fmt.Sprintf("%.0f", inode.Total), 13, colorMuted)
-					}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, formatPercent(inode.Percent), 13, valueColor)
-					}))
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Flexed(2, func(gtx layout.Context) layout.Dimensions {
+							label := material.Label(m.theme, 13, inode.Mount)
+							label.Color = colorFg
+							label.MaxLines = 1
+							return label.Layout(gtx)
+						}),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, fmt.Sprintf("%.0f", inode.Used), 13, colorFg)
+						}),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, fmt.Sprintf("%.0f", inode.Total), 13, colorMuted)
+						}),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, formatPercent(inode.Percent), 13, valueColor)
+						}),
+					)
 				})
 			}))
 		}
@@ -1090,6 +1231,7 @@ func (m *monitorApp) inodesCard(gtx layout.Context, sample Sample, hasCurrent bo
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) factsCard(gtx layout.Context, sample Sample, hasCurrent bool) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
 		if !hasCurrent {
@@ -1097,18 +1239,22 @@ func (m *monitorApp) factsCard(gtx layout.Context, sample Sample, hasCurrent boo
 		}
 		tile := func(title, value, sub string) layout.Widget {
 			return func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, title, 12, colorMuted)
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, value, 16, colorFg)
-					})
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					label := material.Label(m.theme, 12, sub)
-					label.Color = colorMuted
-					label.MaxLines = 1
-					return label.Layout(gtx)
-				}))
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, title, 12, colorMuted)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, value, 16, colorFg)
+						})
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						label := material.Label(m.theme, 12, sub)
+						label.Color = colorMuted
+						label.MaxLines = 1
+						return label.Layout(gtx)
+					}),
+				)
 			}
 		}
 		numberOrDash := func(value float64) string {
@@ -1117,19 +1263,32 @@ func (m *monitorApp) factsCard(gtx layout.Context, sample Sample, hasCurrent boo
 			}
 			return fmt.Sprintf("%.0f", value)
 		}
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Сводка", 15, colorFg)
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(16))}.Layout(gtx, layout.Flexed(1, tile("Uptime", formatUptime(sample.Uptime), "с момента загрузки сервера")), layout.Flexed(1, tile("Процессы", fmt.Sprintf("%.0f / %.0f", sample.ProcessesRunning, sample.ProcessesTotal), "в работе / всего")), layout.Flexed(1, tile("Swap", formatPercent(sample.Swap), fmt.Sprintf("%s из %s", formatBytes(sample.SwapTotalBytes*sample.Swap/100), formatBytes(sample.SwapTotalBytes)))))
-			})
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(16))}.Layout(gtx, layout.Flexed(1, tile("TCP-соединения", numberOrDash(sample.TCPConnections), "inuse по /proc/net/sockstat")), layout.Flexed(1, tile("Открытые файлы", numberOrDash(sample.OpenFiles), "по /proc/sys/fs/file-nr")), layout.Flexed(1, tile("Пользователи", fmt.Sprintf("%d", len(sample.Users)), loggedUserSummary(sample.Users))))
-			})
-		}))
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Сводка", 15, colorFg)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(16))}.Layout(gtx,
+						layout.Flexed(1, tile("Uptime", formatUptime(sample.Uptime), "с момента загрузки сервера")),
+						layout.Flexed(1, tile("Процессы", fmt.Sprintf("%.0f / %.0f", sample.ProcessesRunning, sample.ProcessesTotal), "в работе / всего")),
+						layout.Flexed(1, tile("Swap", formatPercent(sample.Swap), fmt.Sprintf("%s из %s", formatBytes(sample.SwapTotalBytes*sample.Swap/100), formatBytes(sample.SwapTotalBytes)))),
+					)
+				})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(16))}.Layout(gtx,
+						layout.Flexed(1, tile("TCP-соединения", numberOrDash(sample.TCPConnections), "inuse по /proc/net/sockstat")),
+						layout.Flexed(1, tile("Открытые файлы", numberOrDash(sample.OpenFiles), "по /proc/sys/fs/file-nr")),
+						layout.Flexed(1, tile("Пользователи", fmt.Sprintf("%d", len(sample.Users)), loggedUserSummary(sample.Users))),
+					)
+				})
+			}),
+		)
 	})
 }
+
 func loggedUserSummary(users []LoggedUser) string {
 	if len(users) == 0 {
 		return "нет активных сеансов"
@@ -1148,11 +1307,14 @@ func loggedUserSummary(users []LoggedUser) string {
 	}
 	return strings.Join(names, ", ")
 }
+
 func (m *monitorApp) usersCard(gtx layout.Context, sample Sample, hasCurrent bool) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, fmt.Sprintf("Пользователи на сервере · %d", len(sample.Users)), 15, colorFg)
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, fmt.Sprintf("Пользователи на сервере · %d", len(sample.Users)), 15, colorFg)
+			}),
+		}
 		if !hasCurrent {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1179,7 +1341,12 @@ func (m *monitorApp) usersCard(gtx layout.Context, sample Sample, hasCurrent boo
 		}
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, cell("Пользователь", 1.2, colorMuted), cell("Терминал", 1, colorMuted), cell("Вход", 1.8, colorMuted), cell("Откуда", 2, colorMuted))
+				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+					cell("Пользователь", 1.2, colorMuted),
+					cell("Терминал", 1, colorMuted),
+					cell("Вход", 1.8, colorMuted),
+					cell("Откуда", 2, colorMuted),
+				)
 			})
 		}))
 		limit := len(sample.Users)
@@ -1198,7 +1365,12 @@ func (m *monitorApp) usersCard(gtx layout.Context, sample Sample, hasCurrent boo
 			}
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, cell(user.Name, 1.2, colorFg), cell(user.TTY, 1, colorMuted), cell(loginAt, 1.8, colorFg), cell(from, 2, colorMuted))
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						cell(user.Name, 1.2, colorFg),
+						cell(user.TTY, 1, colorMuted),
+						cell(loginAt, 1.8, colorFg),
+						cell(from, 2, colorMuted),
+					)
 				})
 			}))
 		}
@@ -1212,11 +1384,14 @@ func (m *monitorApp) usersCard(gtx layout.Context, sample Sample, hasCurrent boo
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) extraMetricsCard(gtx layout.Context, sample Sample, hasCurrent bool) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Дополнительная диагностика", 15, colorFg)
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Дополнительная диагностика", 15, colorFg)
+			}),
+		}
 		if !hasCurrent {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1229,7 +1404,32 @@ func (m *monitorApp) extraMetricsCard(gtx layout.Context, sample Sample, hasCurr
 		if sample.EntropyBits >= 0 {
 			entropy = fmt.Sprintf("%.0f бит", sample.EntropyBits)
 		}
-		pairs := [][2]string{{"PSI CPU avg10", formatPercent(sample.PSICPU)}, {"PSI RAM avg10", formatPercent(sample.PSIMemory)}, {"PSI IO avg10", formatPercent(sample.PSIIO)}, {"PSI RAM full", formatPercent(sample.PSIMemoryFull)}, {"PSI IO full", formatPercent(sample.PSIIOFull)}, {"CPU system", formatPercent(sample.CPUSystem)}, {"CPU softirq", formatPercent(sample.CPUSoftIRQ)}, {"CPU steal", formatPercent(sample.CPUSteal)}, {"RAM Cached", formatBytes(sample.MemCachedBytes)}, {"RAM Dirty", formatBytes(sample.MemDirtyBytes)}, {"RAM Writeback", formatBytes(sample.MemWritebackBytes)}, {"RAM Buffers", formatBytes(sample.MemBuffersBytes)}, {"RAM Slab", formatBytes(sample.MemSlabBytes)}, {"RAM PageTables", formatBytes(sample.MemPageTablesBytes)}, {"TCP retrans", formatPerSecond(sample.TCPRetransPerSec)}, {"TCP retrans %", formatPercent(sample.TCPRetransPercent)}, {"TCP listen overflows", formatPerSecond(sample.TCPListenOverflowsPerSec)}, {"TCP listen drops", formatPerSecond(sample.TCPListenDropsPerSec)}, {"TCP established", formatCount(sample.TCPEstablished)}, {"Disk queue max", formatCount(sample.DiskQueueMax)}, {"Disk queue total", formatCount(sample.DiskQueueTotal)}, {"Entropy", entropy}, {"Zombie processes", formatCount(sample.ZombieProcesses)}, {"D-state processes", formatCount(sample.DStateProcesses)}}
+		pairs := [][2]string{
+			{"PSI CPU avg10", formatPercent(sample.PSICPU)},
+			{"PSI RAM avg10", formatPercent(sample.PSIMemory)},
+			{"PSI IO avg10", formatPercent(sample.PSIIO)},
+			{"PSI RAM full", formatPercent(sample.PSIMemoryFull)},
+			{"PSI IO full", formatPercent(sample.PSIIOFull)},
+			{"CPU system", formatPercent(sample.CPUSystem)},
+			{"CPU softirq", formatPercent(sample.CPUSoftIRQ)},
+			{"CPU steal", formatPercent(sample.CPUSteal)},
+			{"RAM Cached", formatBytes(sample.MemCachedBytes)},
+			{"RAM Dirty", formatBytes(sample.MemDirtyBytes)},
+			{"RAM Writeback", formatBytes(sample.MemWritebackBytes)},
+			{"RAM Buffers", formatBytes(sample.MemBuffersBytes)},
+			{"RAM Slab", formatBytes(sample.MemSlabBytes)},
+			{"RAM PageTables", formatBytes(sample.MemPageTablesBytes)},
+			{"TCP retrans", formatPerSecond(sample.TCPRetransPerSec)},
+			{"TCP retrans %", formatPercent(sample.TCPRetransPercent)},
+			{"TCP listen overflows", formatPerSecond(sample.TCPListenOverflowsPerSec)},
+			{"TCP listen drops", formatPerSecond(sample.TCPListenDropsPerSec)},
+			{"TCP established", formatCount(sample.TCPEstablished)},
+			{"Disk queue max", formatCount(sample.DiskQueueMax)},
+			{"Disk queue total", formatCount(sample.DiskQueueTotal)},
+			{"Entropy", entropy},
+			{"Zombie processes", formatCount(sample.ZombieProcesses)},
+			{"D-state processes", formatCount(sample.DStateProcesses)},
+		}
 		for rowStart := 0; rowStart < len(pairs); rowStart += 3 {
 			rowStart := rowStart
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1245,13 +1445,16 @@ func (m *monitorApp) extraMetricsCard(gtx layout.Context, sample Sample, hasCurr
 						}
 						pair := pairs[index]
 						cells = append(cells, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, pair[0], 12, colorMuted)
-							}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return layout.Inset{Top: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return m.label(gtx, pair[1], 14, colorFg)
-								})
-							}))
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return m.label(gtx, pair[0], 12, colorMuted)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Top: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return m.label(gtx, pair[1], 14, colorFg)
+									})
+								}),
+							)
 						}))
 					}
 					return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(12))}.Layout(gtx, cells...)
@@ -1261,11 +1464,14 @@ func (m *monitorApp) extraMetricsCard(gtx layout.Context, sample Sample, hasCurr
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bool) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Диски · iostat (задержка, IOPS, загрузка)", 15, colorFg)
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Диски · iostat (задержка, IOPS, загрузка)", 15, colorFg)
+			}),
+		}
 		if !hasCurrent || len(sample.DiskIO) == 0 {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1277,11 +1483,20 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 		header := func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				cell := func(text string, weight float32) layout.FlexChild {
-					return layout.Flexed(weight, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, text, 11, colorMuted)
-					})
+					return layout.Flexed(weight, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, text, 11, colorMuted) })
 				}
-				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, cell("Устройство", 1.4), cell("r/s", 0.7), cell("w/s", 0.7), cell("await", 0.8), cell("r_await", 0.9), cell("w_await", 0.9), cell("%util", 0.7), cell("очередь", 0.7), cell("Чтение", 0.9), cell("Запись", 0.9))
+				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+					cell("Устройство", 1.4),
+					cell("r/s", 0.7),
+					cell("w/s", 0.7),
+					cell("await", 0.8),
+					cell("r_await", 0.9),
+					cell("w_await", 0.9),
+					cell("%util", 0.7),
+					cell("очередь", 0.7),
+					cell("Чтение", 0.9),
+					cell("Запись", 0.9),
+				)
 			})
 		}
 		children = append(children, layout.Rigid(header))
@@ -1314,7 +1529,18 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 					} else if disk.AwaitMs >= 20 {
 						awaitColor = colorWarn
 					}
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, cell(disk.Device, 1.4, colorFg, 11), cell(fmt.Sprintf("%.1f", disk.ReadIOPS), 0.7, colorFg, 10), cell(fmt.Sprintf("%.1f", disk.WriteIOPS), 0.7, colorFg, 10), cell(fmt.Sprintf("%.1f", disk.AwaitMs), 0.8, awaitColor, 10), cell(fmt.Sprintf("%.1f", disk.ReadAwaitMs), 0.9, colorMuted, 10), cell(fmt.Sprintf("%.1f", disk.WriteAwaitMs), 0.9, colorMuted, 10), cell(formatPercent(disk.Util), 0.7, utilColor, 10), cell(formatCount(disk.QueueDepth), 0.7, colorFg, 10), cell(formatRate(disk.ReadBytesPerSec), 0.9, colorMuted, 10), cell(formatRate(disk.WriteBytesPerSec), 0.9, colorMuted, 10))
+					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+						cell(disk.Device, 1.4, colorFg, 11),
+						cell(fmt.Sprintf("%.1f", disk.ReadIOPS), 0.7, colorFg, 10),
+						cell(fmt.Sprintf("%.1f", disk.WriteIOPS), 0.7, colorFg, 10),
+						cell(fmt.Sprintf("%.1f", disk.AwaitMs), 0.8, awaitColor, 10),
+						cell(fmt.Sprintf("%.1f", disk.ReadAwaitMs), 0.9, colorMuted, 10),
+						cell(fmt.Sprintf("%.1f", disk.WriteAwaitMs), 0.9, colorMuted, 10),
+						cell(formatPercent(disk.Util), 0.7, utilColor, 10),
+						cell(formatCount(disk.QueueDepth), 0.7, colorFg, 10),
+						cell(formatRate(disk.ReadBytesPerSec), 0.9, colorMuted, 10),
+						cell(formatRate(disk.WriteBytesPerSec), 0.9, colorMuted, 10),
+					)
 				})
 			}))
 		}
@@ -1328,6 +1554,7 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) progressBar(gtx layout.Context, percent float64, col color.NRGBA) layout.Dimensions {
 	height := gtx.Dp(unit.Dp(7))
 	width := gtx.Constraints.Max.X
@@ -1349,6 +1576,11 @@ func (m *monitorApp) progressBar(gtx layout.Context, percent float64, col color.
 	}
 	return layout.Dimensions{Size: image.Pt(width, height)}
 }
+
+// ---------------------------------------------------------------------------
+// Details page
+// ---------------------------------------------------------------------------
+
 func (m *monitorApp) layoutDetails(gtx layout.Context) layout.Dimensions {
 	m.mu.RLock()
 	sample := m.current
@@ -1366,48 +1598,81 @@ func (m *monitorApp) layoutDetails(gtx layout.Context) layout.Dimensions {
 	if cores <= 0 {
 		cores = 1
 	}
-	rows := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, func(gtx layout.Context) layout.Dimensions {
-			return m.statCard(gtx, "CPU / IOWait", formatPercent(sample.CPU), []string{fmt.Sprintf("IOWait: %s", formatPercent(sample.IOWait)), fmt.Sprintf("Ядер: %d · порог %.0f%% / %.0f%%", cores, thresholds.CPUWarn, thresholds.CPUCrit)}, chartStatus(chartSpec{Title: "CPU", Warn: thresholds.CPUWarn, Crit: thresholds.CPUCrit}, sample, cores))
-		}, func(gtx layout.Context) layout.Dimensions {
-			return m.statCard(gtx, "Load average", fmt.Sprintf("%s / %s / %s", formatLoad(sample.Load1), formatLoad(sample.Load5), formatLoad(sample.Load15)), []string{"1 мин / 5 мин / 15 мин", fmt.Sprintf("Порог: %.2f / %.2f на ядро (%.1f / %.1f при %d ядрах)", thresholds.LoadPerCoreWarn, thresholds.LoadPerCoreCrit, thresholds.LoadPerCoreWarn*float64(cores), thresholds.LoadPerCoreCrit*float64(cores), cores)}, chartStatus(chartSpec{Title: "Load average", Warn: thresholds.LoadPerCoreWarn, Crit: thresholds.LoadPerCoreCrit}, sample, cores))
-		})
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, func(gtx layout.Context) layout.Dimensions {
-			return m.statCard(gtx, "RAM / Swap", formatPercent(sample.Memory), []string{fmt.Sprintf("Занято %s из %s", formatBytes(sample.MemTotalBytes*sample.Memory/100), formatBytes(sample.MemTotalBytes)), fmt.Sprintf("Swap: %s из %s (%s)", formatBytes(sample.SwapTotalBytes*sample.Swap/100), formatBytes(sample.SwapTotalBytes), formatPercent(sample.Swap)), fmt.Sprintf("Порог RAM: %.0f%% / %.0f%%", thresholds.RAMWarn, thresholds.RAMCrit)}, chartStatus(chartSpec{Title: "Memory / Swap", Warn: thresholds.RAMWarn, Crit: thresholds.RAMCrit}, sample, cores))
-		}, func(gtx layout.Context) layout.Dimensions {
-			return m.statCard(gtx, "Диск / и процессы", formatPercent(sample.Disk), []string{fmt.Sprintf("Процессы: %.0f в работе / %.0f всего", sample.ProcessesRunning, sample.ProcessesTotal), fmt.Sprintf("Uptime: %s", formatUptime(sample.Uptime)), fmt.Sprintf("Порог диска: %.0f%% / %.0f%%", thresholds.DiskWarn, thresholds.DiskCrit)}, chartStatus(chartSpec{Title: "Disk (/)", Warn: thresholds.DiskWarn, Crit: thresholds.DiskCrit}, sample, cores))
-		})
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.dashboardRow(gtx, func(gtx layout.Context) layout.Dimensions {
-			return m.coresCard(gtx, sample, true, cores, thresholds, true)
-		}, func(gtx layout.Context) layout.Dimensions {
-			return m.disksCard(gtx, sample, true, thresholds)
-		})
-	}, func(gtx layout.Context) layout.Dimensions {
-		if coreProcessesCore < 0 {
-			return layout.Dimensions{}
-		}
-		return m.coreProcessesCard(gtx)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.inodesCard(gtx, sample, true, thresholds)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.diskIOCard(gtx, sample, true)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.interfacesCard(gtx, sample)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.usersCard(gtx, sample, true)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.extraMetricsCard(gtx, sample, true)
-	}, func(gtx layout.Context) layout.Dimensions {
-		return m.buffersCard(gtx, historyLen, thresholds)
-	}}
+	rows := []layout.Widget{
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx,
+				func(gtx layout.Context) layout.Dimensions {
+					return m.statCard(gtx, "CPU / IOWait", formatPercent(sample.CPU), []string{
+						fmt.Sprintf("IOWait: %s", formatPercent(sample.IOWait)),
+						fmt.Sprintf("Ядер: %d · порог %.0f%% / %.0f%%", cores, thresholds.CPUWarn, thresholds.CPUCrit),
+					}, chartStatus(chartSpec{Title: "CPU", Warn: thresholds.CPUWarn, Crit: thresholds.CPUCrit}, sample, cores))
+				},
+				func(gtx layout.Context) layout.Dimensions {
+					return m.statCard(gtx, "Load average", fmt.Sprintf("%s / %s / %s", formatLoad(sample.Load1), formatLoad(sample.Load5), formatLoad(sample.Load15)), []string{
+						"1 мин / 5 мин / 15 мин",
+						fmt.Sprintf("Порог: %.2f / %.2f на ядро (%.1f / %.1f при %d ядрах)", thresholds.LoadPerCoreWarn, thresholds.LoadPerCoreCrit, thresholds.LoadPerCoreWarn*float64(cores), thresholds.LoadPerCoreCrit*float64(cores), cores),
+					}, chartStatus(chartSpec{Title: "Load average", Warn: thresholds.LoadPerCoreWarn, Crit: thresholds.LoadPerCoreCrit}, sample, cores))
+				},
+			)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx,
+				func(gtx layout.Context) layout.Dimensions {
+					return m.statCard(gtx, "RAM / Swap", formatPercent(sample.Memory), []string{
+						fmt.Sprintf("Занято %s из %s", formatBytes(sample.MemTotalBytes*sample.Memory/100), formatBytes(sample.MemTotalBytes)),
+						fmt.Sprintf("Swap: %s из %s (%s)", formatBytes(sample.SwapTotalBytes*sample.Swap/100), formatBytes(sample.SwapTotalBytes), formatPercent(sample.Swap)),
+						fmt.Sprintf("Порог RAM: %.0f%% / %.0f%%", thresholds.RAMWarn, thresholds.RAMCrit),
+					}, chartStatus(chartSpec{Title: "Memory / Swap", Warn: thresholds.RAMWarn, Crit: thresholds.RAMCrit}, sample, cores))
+				},
+				func(gtx layout.Context) layout.Dimensions {
+					return m.statCard(gtx, "Диск / и процессы", formatPercent(sample.Disk), []string{
+						fmt.Sprintf("Процессы: %.0f в работе / %.0f всего", sample.ProcessesRunning, sample.ProcessesTotal),
+						fmt.Sprintf("Uptime: %s", formatUptime(sample.Uptime)),
+						fmt.Sprintf("Порог диска: %.0f%% / %.0f%%", thresholds.DiskWarn, thresholds.DiskCrit),
+					}, chartStatus(chartSpec{Title: "Disk (/)", Warn: thresholds.DiskWarn, Crit: thresholds.DiskCrit}, sample, cores))
+				},
+			)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx,
+				func(gtx layout.Context) layout.Dimensions {
+					return m.coresCard(gtx, sample, true, cores, thresholds, true)
+				},
+				func(gtx layout.Context) layout.Dimensions { return m.disksCard(gtx, sample, true, thresholds) },
+			)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			if coreProcessesCore < 0 {
+				return layout.Dimensions{}
+			}
+			return m.coreProcessesCard(gtx)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.inodesCard(gtx, sample, true, thresholds)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.diskIOCard(gtx, sample, true)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.interfacesCard(gtx, sample)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.usersCard(gtx, sample, true)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.extraMetricsCard(gtx, sample, true)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.buffersCard(gtx, historyLen, thresholds)
+		},
+	}
 	return layout.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return m.detailsList.Layout(gtx, len(rows), func(gtx layout.Context, index int) layout.Dimensions {
 			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, rows[index])
 		})
 	})
 }
+
 func (m *monitorApp) statCard(gtx layout.Context, title, value string, lines []string, status string) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
 		valueColor := colorFg
@@ -1417,13 +1682,16 @@ func (m *monitorApp) statCard(gtx layout.Context, title, value string, lines []s
 		case "warn":
 			valueColor = colorWarn
 		}
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, title, 14, colorMuted)
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, value, 22, valueColor)
-			})
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, title, 14, colorMuted)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, value, 22, valueColor)
+				})
+			}),
+		}
 		for _, line := range lines {
 			line := line
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1436,15 +1704,21 @@ func (m *monitorApp) statCard(gtx layout.Context, title, value string, lines []s
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) interfacesCard(gtx layout.Context, sample Sample) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, "Сетевые интерфейсы", 15, colorFg)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, fmt.Sprintf("Итого: ↓ %s · ↑ %s", formatRate(sample.NetworkIn), formatRate(sample.NetworkOut)), 14, colorFg)
-			}))
-		})}
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, "Сетевые интерфейсы", 15, colorFg)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, fmt.Sprintf("Итого: ↓ %s · ↑ %s", formatRate(sample.NetworkIn), formatRate(sample.NetworkOut)), 14, colorFg)
+					}),
+				)
+			}),
+		}
 		if len(sample.Interfaces) == 0 {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1454,33 +1728,31 @@ func (m *monitorApp) interfacesCard(gtx layout.Context, sample Sample) layout.Di
 		} else {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "Интерфейс", 12, colorMuted)
-					}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "Входящий", 12, colorMuted)
-					}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "Исходящий", 12, colorMuted)
-					}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "Ошибки / потери", 12, colorMuted)
-					}))
+					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, "Интерфейс", 12, colorMuted) }),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, "Входящий", 12, colorMuted) }),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, "Исходящий", 12, colorMuted) }),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, "Ошибки / потери", 12, colorMuted)
+						}),
+					)
 				})
 			}))
 			for _, iface := range sample.Interfaces {
 				iface := iface
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return m.label(gtx, iface.Name, 14, colorFg)
-						}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return m.label(gtx, formatRate(iface.Rx), 14, colorFg)
-						}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return m.label(gtx, formatRate(iface.Tx), 14, colorFg)
-						}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							label := material.Label(m.theme, 14, fmt.Sprintf("%.0f / %.0f в с", iface.Errors, iface.Drops))
-							label.Color = colorMuted
-							label.MaxLines = 1
-							return label.Layout(gtx)
-						}))
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, iface.Name, 14, colorFg) }),
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, formatRate(iface.Rx), 14, colorFg) }),
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return m.label(gtx, formatRate(iface.Tx), 14, colorFg) }),
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								label := material.Label(m.theme, 14, fmt.Sprintf("%.0f / %.0f в с", iface.Errors, iface.Drops))
+								label.Color = colorMuted
+								label.MaxLines = 1
+								return label.Layout(gtx)
+							}),
+						)
 					})
 				}))
 			}
@@ -1488,22 +1760,33 @@ func (m *monitorApp) interfacesCard(gtx layout.Context, sample Sample) layout.Di
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) buffersCard(gtx layout.Context, historyLen int, thresholds Thresholds) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Буферы и пороги", 15, colorFg)
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(24))}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, fmt.Sprintf("История метрик: %d / %d точек (опрос раз в секунду)", historyLen, SampleBufferLimit), 13, colorMuted)
-				}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, fmt.Sprintf("Буфер логов и инструментов: %d строк", LogBufferLimit), 13, colorMuted)
-				}))
-			})
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, fmt.Sprintf("Пороги: CPU %.0f/%.0f%% · IO %.0f/%.0f%% · RAM %.0f/%.0f%% · Swap %.0f/%.0f%% · Disk %.0f/%.0f%% · Load %.2f/%.2f на ядро", thresholds.CPUWarn, thresholds.CPUCrit, thresholds.IOWaitWarn, thresholds.IOWaitCrit, thresholds.RAMWarn, thresholds.RAMCrit, thresholds.SwapWarn, thresholds.SwapCrit, thresholds.DiskWarn, thresholds.DiskCrit, thresholds.LoadPerCoreWarn, thresholds.LoadPerCoreCrit), 13, colorMuted)
-			})
-		}))
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Буферы и пороги", 15, colorFg)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(24))}.Layout(gtx,
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, fmt.Sprintf("История метрик: %d / %d точек (опрос раз в секунду)", historyLen, SampleBufferLimit), 13, colorMuted)
+						}),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, fmt.Sprintf("Буфер логов и инструментов: %d строк", LogBufferLimit), 13, colorMuted)
+						}),
+					)
+				})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, fmt.Sprintf("Пороги: CPU %.0f/%.0f%% · IO %.0f/%.0f%% · RAM %.0f/%.0f%% · Swap %.0f/%.0f%% · Disk %.0f/%.0f%% · Load %.2f/%.2f на ядро",
+						thresholds.CPUWarn, thresholds.CPUCrit, thresholds.IOWaitWarn, thresholds.IOWaitCrit,
+						thresholds.RAMWarn, thresholds.RAMCrit, thresholds.SwapWarn, thresholds.SwapCrit,
+						thresholds.DiskWarn, thresholds.DiskCrit, thresholds.LoadPerCoreWarn, thresholds.LoadPerCoreCrit), 13, colorMuted)
+				})
+			}),
+		)
 	})
 }

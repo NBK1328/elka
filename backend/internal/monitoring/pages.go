@@ -3,14 +3,6 @@ package monitoring
 import (
 	"context"
 	"fmt"
-	"gioui.org/io/clipboard"
-	"gioui.org/layout"
-	"gioui.org/op/clip"
-	"gioui.org/op/paint"
-	"gioui.org/text"
-	"gioui.org/unit"
-	"gioui.org/widget"
-	"gioui.org/widget/material"
 	"image"
 	"image/color"
 	"io"
@@ -19,21 +11,30 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"gioui.org/io/clipboard"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/text"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
 )
 
 func newLogEditor() widget.Editor {
-	return widget.Editor{ReadOnly: true, WrapPolicy: text.WrapGraphemes, PaintSelectionWhenUnfocused: true}
+	return widget.Editor{
+		ReadOnly:                    true,
+		WrapPolicy:                  text.WrapGraphemes,
+		PaintSelectionWhenUnfocused: true,
+	}
 }
 
-func updateLogEditor(editor *widget.Editor, source *string, lines []string, // updateLogEditor rebuilds a read-only editor on a new log version. Gio's Editor keeps undo
-	// history on every SetText, so a fresh editor per update avoids accumulating copies of a large log
-	// while lines are streaming.
-	// exportServiceLog fetches the selected service log directly from the server and writes it to a
-	// path chosen in the native save dialog. It never populates or opens a preview first.
-	// Toolbar above the two columns: filter + refresh.
-	// Left column: services list.
-	// Right column: options and log output.
-	follow bool) {
+// updateLogEditor rebuilds a read-only editor on a new log version. Gio's Editor keeps undo
+// history on every SetText, so a fresh editor per update avoids accumulating copies of a large log
+// while lines are streaming.
+func updateLogEditor(editor *widget.Editor, source *string, lines []string, follow bool) {
 	value := strings.Join(lines, "\n")
 	if value == *source {
 		return
@@ -63,15 +64,27 @@ func updateLogEditor(editor *widget.Editor, source *string, lines []string, // u
 	*editor = next
 	*source = value
 }
+
 func (m *monitorApp) updateServiceLogEditor(lines []string, follow bool) {
 	updateLogEditor(&m.serviceLogEditor, &m.serviceLogEditorSource, lines, follow)
 }
+
+// writeClipboardWithFallback writes to the OS clipboard directly and falls back to Gio's command
+// only if no native tool is available. This keeps copying reliable in the native helper window.
+func writeClipboardWithFallback(gtx layout.Context, textValue string) {
+	if nativeClipboardWrite(textValue) == nil {
+		return
+	}
+	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(textValue))})
+}
+
 func (m *monitorApp) setServiceLogActionStatus(status string) {
 	m.mu.Lock()
 	m.serviceLogActionStatus = status
 	m.mu.Unlock()
 	m.invalidate()
 }
+
 func (m *monitorApp) selectAllServiceLog() {
 	if m.serviceLogEditor.Len() == 0 {
 		m.setServiceLogActionStatus("Нет данных для выделения")
@@ -80,6 +93,7 @@ func (m *monitorApp) selectAllServiceLog() {
 	m.serviceLogEditor.SetCaret(0, m.serviceLogEditor.Len())
 	m.setServiceLogActionStatus("Выделен весь лог")
 }
+
 func (m *monitorApp) copyServiceLog(gtx layout.Context) {
 	textValue := m.serviceLogEditor.SelectedText()
 	kind := "выделенный фрагмент"
@@ -91,11 +105,13 @@ func (m *monitorApp) copyServiceLog(gtx layout.Context) {
 		m.setServiceLogActionStatus("Нет данных для копирования")
 		return
 	}
-	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(textValue))})
+	writeClipboardWithFallback(gtx, textValue)
 	lines := strings.Count(textValue, "\n") + 1
 	m.setServiceLogActionStatus(fmt.Sprintf("Скопировано: %s (%d строк, %d симв.)", kind, lines, len([]rune(textValue))))
 }
 
+// exportServiceLog fetches the selected service log directly from the server and writes it to a
+// path chosen in the native save dialog. It never populates or opens a preview first.
 func (m *monitorApp) exportServiceLog(unit string, lines int, format string) {
 	unit = strings.TrimSpace(unit)
 	if unit == "" {
@@ -111,6 +127,7 @@ func (m *monitorApp) exportServiceLog(unit string, lines int, format string) {
 	m.serviceLogActionStatus = "Подготовка выгрузки логов " + unit + "…"
 	m.mu.Unlock()
 	m.invalidate()
+
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -164,6 +181,7 @@ func (m *monitorApp) exportServiceLog(unit string, lines int, format string) {
 		m.setServiceLogActionStatus("Лог сохранён: " + path)
 	}()
 }
+
 func (m *monitorApp) loadServices() {
 	m.mu.Lock()
 	if m.servicesLoading {
@@ -174,6 +192,7 @@ func (m *monitorApp) loadServices() {
 	m.servicesError = ""
 	m.mu.Unlock()
 	m.invalidate()
+
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -206,6 +225,7 @@ func (m *monitorApp) loadServices() {
 		m.invalidate()
 	}()
 }
+
 func (m *monitorApp) selectService(unit string, index int) {
 	m.mu.Lock()
 	oldCancel := m.serviceLogCancel
@@ -223,6 +243,7 @@ func (m *monitorApp) selectService(unit string, index int) {
 	}
 	m.invalidate()
 }
+
 func (m *monitorApp) loadServiceLogs(unit string, lines int, format string, follow bool) {
 	command, err := serviceLogsCommand(unit, format, lines, follow)
 	if err != nil {
@@ -247,6 +268,7 @@ func (m *monitorApp) loadServiceLogs(unit string, lines int, format string, foll
 		oldCancel()
 	}
 	m.invalidate()
+
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -324,6 +346,7 @@ func (m *monitorApp) loadServiceLogs(unit string, lines int, format string, foll
 		m.invalidate()
 	}()
 }
+
 func (m *monitorApp) stopServiceLogs() {
 	m.mu.Lock()
 	cancel := m.serviceLogCancel
@@ -332,6 +355,30 @@ func (m *monitorApp) stopServiceLogs() {
 		cancel()
 	}
 }
+
+func (m *monitorApp) handleServiceCopyShortcut(gtx layout.Context) {
+	if !gtx.Focused(&m.serviceLogEditor) {
+		return
+	}
+	for {
+		event, ok := gtx.Event(key.Filter{Name: "C", Required: key.ModShortcut})
+		if !ok {
+			break
+		}
+		keyEvent, ok := event.(key.Event)
+		if !ok || keyEvent.State != key.Press {
+			continue
+		}
+		textValue := m.serviceLogEditor.SelectedText()
+		if textValue == "" {
+			continue
+		}
+		writeClipboardWithFallback(gtx, textValue)
+		lines := strings.Count(textValue, "\n") + 1
+		m.setServiceLogActionStatus(fmt.Sprintf("Скопировано: выделенный фрагмент (%d строк, %d симв.)", lines, len([]rune(textValue))))
+	}
+}
+
 func (m *monitorApp) layoutServices(gtx layout.Context) layout.Dimensions {
 	if m.servicesRefreshClick.Clicked(gtx) {
 		go m.loadServices()
@@ -349,6 +396,8 @@ func (m *monitorApp) layoutServices(gtx layout.Context) layout.Dimensions {
 	if m.serviceStopClick.Clicked(gtx) {
 		m.stopServiceLogs()
 	}
+	m.handleServiceCopyShortcut(gtx)
+
 	m.mu.RLock()
 	loading := m.servicesLoading
 	services := append([]ServiceUnit(nil), m.services...)
@@ -393,200 +442,247 @@ func (m *monitorApp) layoutServices(gtx layout.Context) layout.Dimensions {
 		filtered = append(filtered, service)
 		originalIndex = append(originalIndex, index)
 	}
+
+	// Toolbar above the two columns: filter + refresh.
 	header := func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return m.editor(gtx, &m.serviceFilter, "Фильтр сервисов по имени или описанию…")
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					btn := material.Button(m.theme, &m.servicesRefreshClick, "Обновить list-units")
-					btn.Background = colorCard
-					btn.Color = colorFg
-					return btn.Layout(gtx)
-				})
-			}))
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return m.editor(gtx, &m.serviceFilter, "Фильтр сервисов по имени или описанию…")
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						btn := material.Button(m.theme, &m.servicesRefreshClick, "Обновить list-units")
+						btn.Background = colorCard
+						btn.Color = colorFg
+						return btn.Layout(gtx)
+					})
+				}),
+			)
 		})
 	}
+
 	body := func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, layout.Flexed(0.36, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-					if loading && len(services) == 0 {
-						return m.label(gtx, "Запрос systemctl list-units…", 14, colorMuted)
-					}
-					if servicesError != "" && len(services) == 0 {
-						return m.label(gtx, "Не удалось получить список сервисов: "+servicesError, 14, colorCrit)
-					}
-					if len(services) == 0 {
-						return m.label(gtx, "Сервисы не найдены.", 14, colorMuted)
-					}
-					return m.servicesList.Layout(gtx, len(filtered), func(gtx layout.Context, item int) layout.Dimensions {
-						service := filtered[item]
-						index := originalIndex[item]
-						if index < len(m.serviceClicks) && m.serviceClicks[index].Clicked(gtx) {
-							if service.Unit != selected {
-								m.selectService(service.Unit, index)
-							}
+		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+			// Left column: services list.
+			layout.Flexed(0.36, func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
+						if loading && len(services) == 0 {
+							return m.label(gtx, "Запрос systemctl list-units…", 14, colorMuted)
 						}
-						active := service.Unit == selected
-						return layout.Stack{Alignment: layout.W}.Layout(gtx, layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-							return material.Clickable(gtx, &m.serviceClicks[index], func(gtx layout.Context) layout.Dimensions {
-								textColor := colorFg
-								if active {
-									textColor = colorAccent
+						if servicesError != "" && len(services) == 0 {
+							return m.label(gtx, "Не удалось получить список сервисов: "+servicesError, 14, colorCrit)
+						}
+						if len(services) == 0 {
+							return m.label(gtx, "Сервисы не найдены.", 14, colorMuted)
+						}
+						return m.servicesList.Layout(gtx, len(filtered), func(gtx layout.Context, item int) layout.Dimensions {
+							service := filtered[item]
+							index := originalIndex[item]
+							if index < len(m.serviceClicks) && m.serviceClicks[index].Clicked(gtx) {
+								if service.Unit != selected {
+									m.selectService(service.Unit, index)
 								}
-								return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										label := material.Label(m.theme, 14, service.Unit)
-										label.Color = textColor
-										label.MaxLines = 1
-										return label.Layout(gtx)
-									}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										label := material.Label(m.theme, 12, service.Active+"/"+service.Sub+" · "+service.Description)
-										label.Color = colorMuted
-										label.MaxLines = 1
-										return label.Layout(gtx)
-									}))
-								})
-							})
-						}))
+							}
+							active := service.Unit == selected
+							return layout.Stack{Alignment: layout.W}.Layout(gtx,
+								layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+									return material.Clickable(gtx, &m.serviceClicks[index], func(gtx layout.Context) layout.Dimensions {
+										textColor := colorFg
+										if active {
+											textColor = colorAccent
+										}
+										return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													label := material.Label(m.theme, 14, service.Unit)
+													label.Color = textColor
+													label.MaxLines = 1
+													return label.Layout(gtx)
+												}),
+												layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+													label := material.Label(m.theme, 12, service.Active+"/"+service.Sub+" · "+service.Description)
+													label.Color = colorMuted
+													label.MaxLines = 1
+													return label.Layout(gtx)
+												}),
+											)
+										})
+									})
+								}),
+							)
+						})
 					})
 				})
-			})
-		}), layout.Flexed(0.64, func(gtx layout.Context) layout.Dimensions {
-			return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					title := "Выберите сервис из списка"
-					if selected != "" {
-						title = "Сервис: " + selected
-					}
-					return m.label(gtx, title, 16, colorFg)
-				}), layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Сколько строк:", 13, colorMuted)
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					children := make([]layout.FlexChild, 0, len(serviceLineOptions))
-					for index, option := range serviceLineOptions {
-						index := index
-						option := option
-						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							if m.serviceLinesClicks[index].Clicked(gtx) {
-								m.mu.Lock()
-								m.serviceLines = option
-								m.mu.Unlock()
+			}),
+			// Right column: options and log output.
+			layout.Flexed(0.64, func(gtx layout.Context) layout.Dimensions {
+				return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							title := "Выберите сервис из списка"
+							if selected != "" {
+								title = "Сервис: " + selected
 							}
-							return m.optionButton(gtx, &m.serviceLinesClicks[index], fmt.Sprintf("%d", option), selectedLines == option)
-						}))
-					}
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
-				}), layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Формат journalctl:", 13, colorMuted)
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					children := make([]layout.FlexChild, 0, len(serviceFormatOptions))
-					for index, option := range serviceFormatOptions {
-						index := index
-						option := option
-						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							if m.serviceFormatClicks[index].Clicked(gtx) {
-								m.mu.Lock()
-								m.serviceFormat = option
-								m.mu.Unlock()
+							return m.label(gtx, title, 16, colorFg)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, "Сколько строк:", 13, colorMuted)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							children := make([]layout.FlexChild, 0, len(serviceLineOptions))
+							for index, option := range serviceLineOptions {
+								index := index
+								option := option
+								children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									if m.serviceLinesClicks[index].Clicked(gtx) {
+										m.mu.Lock()
+										m.serviceLines = option
+										m.mu.Unlock()
+									}
+									return m.optionButton(gtx, &m.serviceLinesClicks[index], fmt.Sprintf("%d", option), selectedLines == option)
+								}))
 							}
-							return m.optionButton(gtx, &m.serviceFormatClicks[index], option, selectedFormat == option)
-						}))
-					}
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						m.serviceFollow.Update(gtx)
-						return material.CheckBox(m.theme, &m.serviceFollow, "Следить за логами (journalctl -f)").Layout(gtx)
-					})
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						btn := material.Button(m.theme, &m.serviceLoadClick, "Показать логи")
-						btn.Background = colorAccent
-						btn.Color = colorBg
-						return btn.Layout(gtx)
-					}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							btn := material.Button(m.theme, &m.serviceStopClick, "Остановить")
-							btn.Background = colorCard
-							btn.Color = colorFg
-							return btn.Layout(gtx)
-						})
-					}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							status := logStatus
-							if running && status == "" {
-								status = "Поток активен"
+							return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, "Формат journalctl:", 13, colorMuted)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							children := make([]layout.FlexChild, 0, len(serviceFormatOptions))
+							for index, option := range serviceFormatOptions {
+								index := index
+								option := option
+								children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									if m.serviceFormatClicks[index].Clicked(gtx) {
+										m.mu.Lock()
+										m.serviceFormat = option
+										m.mu.Unlock()
+									}
+									return m.optionButton(gtx, &m.serviceFormatClicks[index], option, selectedFormat == option)
+								}))
 							}
-							return m.label(gtx, status, 13, colorMuted)
-						})
-					}))
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return m.compactButton(gtx, &m.serviceLogSelectAllClick, "Выделить всё", false)
-						}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return m.compactButton(gtx, &m.serviceLogCopyClick, "Копировать", false)
+							return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								m.serviceFollow.Update(gtx)
+								return material.CheckBox(m.theme, &m.serviceFollow, "Следить за логами (journalctl -f)").Layout(gtx)
 							})
-						}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return m.compactButton(gtx, &m.serviceLogExportClick, "Выгрузить в файл", true)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									btn := material.Button(m.theme, &m.serviceLoadClick, "Показать логи")
+									btn.Background = colorAccent
+									btn.Color = colorBg
+									return btn.Layout(gtx)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										btn := material.Button(m.theme, &m.serviceStopClick, "Остановить")
+										btn.Background = colorCard
+										btn.Color = colorFg
+										return btn.Layout(gtx)
+									})
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										status := logStatus
+										if running && status == "" {
+											status = "Поток активен"
+										}
+										return m.label(gtx, status, 13, colorMuted)
+									})
+								}),
+							)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return m.compactButton(gtx, &m.serviceLogSelectAllClick, "Выделить всё", false)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return m.compactButton(gtx, &m.serviceLogCopyClick, "Копировать", false)
+										})
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return m.compactButton(gtx, &m.serviceLogExportClick, "Выгрузить в файл", true)
+										})
+									}),
+									layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+										return layout.Inset{Left: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											hint := actionStatus
+											if hint == "" {
+												hint = "Выделение — мышью, прокрутка — колесом, Ctrl/Cmd+C"
+											}
+											label := material.Label(m.theme, 12, hint)
+											label.Color = colorMuted
+											label.MaxLines = 1
+											return label.Layout(gtx)
+										})
+									}),
+								)
 							})
-						}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Left: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								hint := actionStatus
-								if hint == "" {
-									hint = "Выделение — мышью, прокрутка — колесом, Ctrl/Cmd+C"
-								}
-								label := material.Label(m.theme, 12, hint)
-								label.Color = colorMuted
-								label.MaxLines = 1
-								return label.Layout(gtx)
-							})
-						}))
-					})
-				}), layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Stack{}.Layout(gtx, layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-						rect := image.Rectangle{Max: gtx.Constraints.Max}
-						paintFill(gtx, colorBg, rect)
-						return layout.Dimensions{Size: gtx.Constraints.Max}
-					}), layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-						if logCount == 0 {
-							return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, "Логи не загружены — нажмите «Показать логи»", 14, colorMuted)
-							})
-						}
-						return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							gtx.Constraints.Min = gtx.Constraints.Max
-							style := material.Editor(m.theme, &m.serviceLogEditor, "")
-							style.Color = colorFg
-							style.TextSize = 13
-							style.SelectionColor = color.NRGBA{R: 56, G: 189, B: 248, A: 90}
-							return style.Layout(gtx)
-						})
-					}))
-				}))
-			})
-		}))
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return layout.Stack{}.Layout(gtx,
+								layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+									rect := image.Rectangle{Max: gtx.Constraints.Max}
+									paintFill(gtx, colorBg, rect)
+									return layout.Dimensions{Size: gtx.Constraints.Max}
+								}),
+								layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+									if logCount == 0 {
+										return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											return m.label(gtx, "Логи не загружены — нажмите «Показать логи»", 14, colorMuted)
+										})
+									}
+									return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										gtx.Constraints.Min = gtx.Constraints.Max
+										style := material.Editor(m.theme, &m.serviceLogEditor, "")
+										style.Color = colorFg
+										style.TextSize = 13
+										style.SelectionColor = color.NRGBA{R: 56, G: 189, B: 248, A: 90}
+										return style.Layout(gtx)
+									})
+								}),
+							)
+						}),
+					)
+				})
+			}),
+		)
 	}
 	return layout.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(header), layout.Flexed(1, body))
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(header),
+			layout.Flexed(1, body),
+		)
 	})
 }
+
 func paintFill(gtx layout.Context, col color.NRGBA, rect image.Rectangle) {
 	if rect.Max.X <= rect.Min.X || rect.Max.Y <= rect.Min.Y {
 		return
 	}
 	clipRRectFill(gtx, rect, col)
 }
+
 func clipRRectFill(gtx layout.Context, rect image.Rectangle, col color.NRGBA) {
 	if rect.Max.X <= rect.Min.X || rect.Max.Y <= rect.Min.Y {
 		return
 	}
 	paint.FillShape(gtx.Ops, col, clip.UniformRRect(rect, gtx.Dp(unit.Dp(5))).Op(gtx.Ops))
 }
+
 func (m *monitorApp) compactButton(gtx layout.Context, click *widget.Clickable, label string, accent bool) layout.Dimensions {
 	btn := material.Button(m.theme, click, label)
 	if accent {
@@ -596,10 +692,11 @@ func (m *monitorApp) compactButton(gtx layout.Context, click *widget.Clickable, 
 		btn.Background = colorInput
 		btn.Color = colorFg
 	}
-	btn.TextSize = 14
-	btn.Inset = layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(10), Right: unit.Dp(10)}
+	btn.TextSize = 13
+	btn.Inset = layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(9), Right: unit.Dp(9)}
 	return btn.Layout(gtx)
 }
+
 func (m *monitorApp) optionButton(gtx layout.Context, click *widget.Clickable, label string, active bool) layout.Dimensions {
 	background := colorInput
 	textColor := colorMuted
@@ -609,18 +706,22 @@ func (m *monitorApp) optionButton(gtx layout.Context, click *widget.Clickable, l
 	}
 	return layout.Inset{Right: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return material.Clickable(gtx, click, func(gtx layout.Context) layout.Dimensions {
-			return layout.Stack{Alignment: layout.Center}.Layout(gtx, layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-				rect := image.Rectangle{Max: gtx.Constraints.Min}
-				clipRRectFill(gtx, rect, background)
-				return layout.Dimensions{Size: gtx.Constraints.Min}
-			}), layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, label, 14, textColor)
-				})
-			}))
+			return layout.Stack{Alignment: layout.Center}.Layout(gtx,
+				layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+					rect := image.Rectangle{Max: gtx.Constraints.Min}
+					clipRRectFill(gtx, rect, background)
+					return layout.Dimensions{Size: gtx.Constraints.Min}
+				}),
+				layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, label, 13, textColor)
+					})
+				}),
+			)
 		})
 	})
 }
+
 func (m *monitorApp) layoutTools(gtx layout.Context) layout.Dimensions {
 	tools := []string{"tcpdump", "tail", "grep"}
 	for index, title := range tools {
@@ -642,6 +743,7 @@ func (m *monitorApp) layoutTools(gtx layout.Context) layout.Dimensions {
 	running := m.toolRunning
 	status := m.toolStatus
 	m.mu.RUnlock()
+
 	controls := func(gtx layout.Context) layout.Dimensions {
 		children := make([]layout.FlexChild, 0, 4)
 		for index, title := range tools {
@@ -653,117 +755,166 @@ func (m *monitorApp) layoutTools(gtx layout.Context) layout.Dimensions {
 		}
 		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
 	}
+
 	var fields layout.Widget
 	switch m.toolTabs {
 	case 0:
 		fields = func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, "Интерфейс (можно пусто для интерфейса по умолчанию):", 13, colorMuted)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.editor(gtx, &m.tcpdumpIface, "eth0")
-			}), layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, "BPF-фильтр (например, tcp port 22 or icmp):", 13, colorMuted)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.editor(gtx, &m.tcpdumpFilter, "tcp port 22")
-			}), layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Пакетов:", 13, colorMuted)
-				}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return m.editor(gtx, &m.tcpdumpPackets, "100")
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						m.tcpdumpSudo.Update(gtx)
-						return material.CheckBox(m.theme, &m.tcpdumpSudo, "через sudo -n").Layout(gtx)
-					})
-				}))
-			}))
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, "Интерфейс (можно пусто для интерфейса по умолчанию):", 13, colorMuted)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.editor(gtx, &m.tcpdumpIface, "eth0")
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, "BPF-фильтр (например, tcp port 22 or icmp):", 13, colorMuted)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.editor(gtx, &m.tcpdumpFilter, "tcp port 22")
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, "Пакетов:", 13, colorMuted)
+						}),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return m.editor(gtx, &m.tcpdumpPackets, "100")
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								m.tcpdumpSudo.Update(gtx)
+								return material.CheckBox(m.theme, &m.tcpdumpSudo, "через sudo -n").Layout(gtx)
+							})
+						}),
+					)
+				}),
+			)
 		}
 	case 1:
 		fields = func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, "Путь к файлу на сервере:", 13, colorMuted)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.editor(gtx, &m.tailPath, "/var/log/syslog")
-			}), layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				m.tailFollow.Update(gtx)
-				return material.CheckBox(m.theme, &m.tailFollow, "Следить за файлом (tail -f)").Layout(gtx)
-			}))
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, "Путь к файлу на сервере:", 13, colorMuted)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.editor(gtx, &m.tailPath, "/var/log/syslog")
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					m.tailFollow.Update(gtx)
+					return material.CheckBox(m.theme, &m.tailFollow, "Следить за файлом (tail -f)").Layout(gtx)
+				}),
+			)
 		}
 	case 2:
 		fields = func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, "Путь к файлу на сервере:", 13, colorMuted)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.editor(gtx, &m.grepPath, "/var/log/syslog")
-			}), layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, "Шаблон:", 13, colorMuted)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.editor(gtx, &m.grepPattern, "error|fail")
-			}), layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					m.grepIgnoreCase.Update(gtx)
-					return material.CheckBox(m.theme, &m.grepIgnoreCase, "без учёта регистра").Layout(gtx)
-				}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						m.grepFixed.Update(gtx)
-						return material.CheckBox(m.theme, &m.grepFixed, "фиксированная строка (-F)").Layout(gtx)
-					})
-				}))
-			}))
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, "Путь к файлу на сервере:", 13, colorMuted)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.editor(gtx, &m.grepPath, "/var/log/syslog")
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, "Шаблон:", 13, colorMuted)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m.editor(gtx, &m.grepPattern, "error|fail")
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							m.grepIgnoreCase.Update(gtx)
+							return material.CheckBox(m.theme, &m.grepIgnoreCase, "без учёта регистра").Layout(gtx)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								m.grepFixed.Update(gtx)
+								return material.CheckBox(m.theme, &m.grepFixed, "фиксированная строка (-F)").Layout(gtx)
+							})
+						}),
+					)
+				}),
+			)
 		}
 	}
+
 	editorLine := func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Строк/совпадений:", 13, colorMuted)
-		}), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return m.editor(gtx, &m.toolLines, "300")
-		}))
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Строк/совпадений:", 13, colorMuted)
+			}),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return m.editor(gtx, &m.toolLines, "300")
+			}),
+		)
 	}
+
 	return layout.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(controls), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(fields), layout.Rigid(editorLine), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						btn := material.Button(m.theme, &m.toolStartClick, "Запустить")
-						btn.Background = colorAccent
-						btn.Color = colorBg
-						return btn.Layout(gtx)
-					}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							btn := material.Button(m.theme, &m.toolStopClick, "Остановить")
-							btn.Background = colorCard
-							btn.Color = colorFg
-							return btn.Layout(gtx)
-						})
-					}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							text := status
-							if running {
-								text += " · выполняется"
-							}
-							return m.label(gtx, text, 13, colorMuted)
-						})
-					}))
-				}))
-			})
-		}), layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout), layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-				if len(output) == 0 {
-					return m.label(gtx, "Вывод инструмента появится здесь", 14, colorMuted)
-				}
-				return m.toolList.Layout(gtx, len(output), func(gtx layout.Context, index int) layout.Dimensions {
-					label := material.Label(m.theme, 13, output[index])
-					label.Color = colorFg
-					label.MaxLines = 1
-					return label.Layout(gtx)
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(controls),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(fields),
+						layout.Rigid(editorLine),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									btn := material.Button(m.theme, &m.toolStartClick, "Запустить")
+									btn.Background = colorAccent
+									btn.Color = colorBg
+									return btn.Layout(gtx)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										btn := material.Button(m.theme, &m.toolStopClick, "Остановить")
+										btn.Background = colorCard
+										btn.Color = colorFg
+										return btn.Layout(gtx)
+									})
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										text := status
+										if running {
+											text += " · выполняется"
+										}
+										return m.label(gtx, text, 13, colorMuted)
+									})
+								}),
+							)
+						}),
+					)
 				})
-			})
-		}))
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
+					if len(output) == 0 {
+						return m.label(gtx, "Вывод инструмента появится здесь", 14, colorMuted)
+					}
+					return m.toolList.Layout(gtx, len(output), func(gtx layout.Context, index int) layout.Dimensions {
+						label := material.Label(m.theme, 13, output[index])
+						label.Color = colorFg
+						label.MaxLines = 1
+						return label.Layout(gtx)
+					})
+				})
+			}),
+		)
 	})
 }
+
 func (m *monitorApp) activeToolTab(index int) {
 	m.toolTabs = index
 }
+
 func (m *monitorApp) startCurrentTool() {
 	m.mu.RLock()
 	tool := "tcpdump"
@@ -775,7 +926,19 @@ func (m *monitorApp) startCurrentTool() {
 	}
 	lines := parseIntDefault(m.toolLines.Text(), 300)
 	packets := parseIntDefault(m.tcpdumpPackets.Text(), 100)
-	request := ToolRequest{Tool: tool, Path: "", Pattern: m.grepPattern.Text(), Interface: strings.TrimSpace(m.tcpdumpIface.Text()), Filter: strings.TrimSpace(m.tcpdumpFilter.Text()), Lines: lines, MaxPackets: packets, Follow: m.tailFollow.Value, IgnoreCase: m.grepIgnoreCase.Value, FixedString: m.grepFixed.Value, UseSudo: m.tcpdumpSudo.Value}
+	request := ToolRequest{
+		Tool:        tool,
+		Path:        "",
+		Pattern:     m.grepPattern.Text(),
+		Interface:   strings.TrimSpace(m.tcpdumpIface.Text()),
+		Filter:      strings.TrimSpace(m.tcpdumpFilter.Text()),
+		Lines:       lines,
+		MaxPackets:  packets,
+		Follow:      m.tailFollow.Value,
+		IgnoreCase:  m.grepIgnoreCase.Value,
+		FixedString: m.grepFixed.Value,
+		UseSudo:     m.tcpdumpSudo.Value,
+	}
 	switch tool {
 	case "tail":
 		request.Path = strings.TrimSpace(m.tailPath.Text())
@@ -804,6 +967,7 @@ func (m *monitorApp) startCurrentTool() {
 		oldCancel()
 	}
 	m.invalidate()
+
 	go func() {
 		defer func() {
 			m.mu.Lock()
@@ -842,6 +1006,7 @@ func (m *monitorApp) startCurrentTool() {
 		m.mu.Unlock()
 	}()
 }
+
 func (m *monitorApp) stopCurrentTool() {
 	m.mu.Lock()
 	cancel := m.toolCancel
@@ -850,6 +1015,7 @@ func (m *monitorApp) stopCurrentTool() {
 		cancel()
 	}
 }
+
 func parseIntDefault(value string, fallback int) int {
 	var number int
 	if _, err := fmt.Sscanf(strings.TrimSpace(value), "%d", &number); err != nil {

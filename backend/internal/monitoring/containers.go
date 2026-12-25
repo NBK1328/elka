@@ -1145,5 +1145,5 @@ func containerLogsCommand(runtime ContainerRuntime, containerID string, tail int
 		parts = append(parts, "-f")
 	}
 	parts = append(parts, shellQuote(containerID))
-	return strings.Join(parts, " "), nil
+	return strings.Join(parts, " ") + " 2>&1", nil
 }

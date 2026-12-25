@@ -2,10 +2,19 @@ package monitoring
 
 import (
 	"context"
+	"errors"
+	"image"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"gioui.org/io/input"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
 )
 
 func TestParseDockerContainerPollOutput(t *testing.T) {
@@ -154,7 +163,7 @@ func TestContainerLogsCommandValidatesID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, needle := range []string{"sudo -n docker logs", "--tail 100", "--timestamps", "-f", "'abcdef123456'"} {
+	for _, needle := range []string{"sudo -n docker logs", "--tail 100", "--timestamps", "-f", "'abcdef123456'", "2>&1"} {
 		if !strings.Contains(command, needle) {
 			t.Fatalf("log command missing %q: %s", needle, command)
 		}
@@ -249,5 +258,93 @@ func TestSelectingContainerAndServiceDoesNotAutoLoadLogs(t *testing.T) {
 	m.mu.RUnlock()
 	if serviceRunning || serviceLines != 0 || serviceStatus != "" || selectedService != "nginx.service" {
 		t.Fatalf("selecting a service must only clear logs, not load them: running=%v lines=%d status=%q", serviceRunning, serviceLines, serviceStatus)
+	}
+}
+
+func TestCopyContainerTextQueuesClipboardCommand(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	m.activeTab = tabContainers
+	m.containersStarted = true
+	m.containersLoaded = true
+	m.containerRuntime = ContainerRuntime{Kind: "docker", Version: "24.0.7"}
+	m.containers = []Container{{ID: "abc123", Name: "web", Image: "nginx", State: "running", HasStats: true, CPU: 5}}
+	m.selectedContainerID = "abc123"
+	m.selectedContainerName = "web"
+	var ops op.Ops
+	router := new(input.Router)
+	gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(1280, 860)), Source: router.Source()}
+	previousClipboard := nativeClipboardWrite
+	nativeClipboardWrite = func(string) error { return errors.New("stubbed") }
+	defer func() { nativeClipboardWrite = previousClipboard }()
+	m.containerDetailCopyClick.Click()
+	m.layout(gtx)
+	router.Frame(&ops)
+	_, payload, ok := router.WriteClipboard()
+	if !ok || !strings.Contains(string(payload), "Контейнер: web") {
+		t.Fatalf("copy button did not queue clipboard payload: ok=%v payload=%q", ok, string(payload))
+	}
+}
+
+func TestContainerCopyShortcutUsesSelection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	m.activeTab = tabContainers
+	m.containersStarted = true
+	m.containersLoaded = true
+	m.containerRuntime = ContainerRuntime{Kind: "docker", Command: "docker"}
+	m.containers = []Container{{ID: "abc", Name: "web", Image: "nginx", State: "running"}}
+	m.selectedContainerID = "abc"
+	m.selectedContainerName = "web"
+	m.containerLogLines.SetLines([]string{"log line one", "log line two"})
+
+	var copied string
+	previousClipboard := nativeClipboardWrite
+	nativeClipboardWrite = func(text string) error {
+		copied = text
+		return nil
+	}
+	defer func() { nativeClipboardWrite = previousClipboard }()
+
+	router := new(input.Router)
+	render := func() {
+		ops := new(op.Ops)
+		gtx := layout.Context{Ops: ops, Now: time.Now(), Source: router.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(1280, 860))}
+		m.layout(gtx)
+		router.Frame(ops)
+	}
+	render()
+	m.containerLogEditor.SetCaret(0, 3)
+	ops := new(op.Ops)
+	gtx := layout.Context{Ops: ops, Now: time.Now(), Source: router.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(1280, 860))}
+	gtx.Execute(key.FocusCmd{Tag: &m.containerLogEditor})
+	m.layout(gtx)
+	router.Frame(ops)
+	router.Queue(key.Event{Name: "C", Modifiers: key.ModShortcut, State: key.Press})
+	render()
+	if copied != "log" {
+		t.Fatalf("Cmd+C must copy the selected log text, got %q", copied)
+	}
+}
+
+func TestLimitedBufferHandlesConcurrentWrites(t *testing.T) {
+	buffer := &limitedBuffer{max: 1024 * 1024}
+	chunk := strings.Repeat("line\n", 200)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = buffer.Write([]byte(chunk))
+			}
+		}()
+	}
+	wg.Wait()
+	got := buffer.String()
+	if strings.Count(got, "\n") != 2*20*200 {
+		t.Fatalf("concurrent writes lost lines: got %d newlines", strings.Count(got, "\n"))
 	}
 }

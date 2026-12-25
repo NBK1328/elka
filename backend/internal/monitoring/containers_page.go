@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"io"
 	"log"
 	"os"
 	"runtime/debug"
@@ -13,7 +12,7 @@ import (
 	"time"
 
 	"gioui.org/f32"
-	"gioui.org/io/clipboard"
+	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
@@ -25,7 +24,7 @@ import (
 
 const containerHistoryLimit = 2400
 
-var containerTailOptions = []int{100, 300, 1000}
+var containerTailOptions = []int{100, 300, 1000, 5000, 10000}
 
 func (m *monitorApp) ensureContainersStarted() {
 	m.mu.Lock()
@@ -372,7 +371,7 @@ func (m *monitorApp) copyContainerText(gtx layout.Context, textValue, label stri
 		m.invalidate()
 		return
 	}
-	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(textValue))})
+	writeClipboardWithFallback(gtx, textValue)
 	m.mu.Lock()
 	m.containerCopyStatus = "Скопировано: " + label
 	m.mu.Unlock()
@@ -449,7 +448,7 @@ func (m *monitorApp) copyContainerLog(gtx layout.Context) {
 		m.setContainerLogActionStatus("Нет данных для копирования")
 		return
 	}
-	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(textValue))})
+	writeClipboardWithFallback(gtx, textValue)
 	lines := strings.Count(textValue, "\n") + 1
 	m.setContainerLogActionStatus(fmt.Sprintf("Скопировано: %s (%d строк, %d симв.)", kind, lines, len([]rune(textValue))))
 }
@@ -530,6 +529,29 @@ func (m *monitorApp) exportContainerLog(containerID, name string, tail int) {
 // Containers page layout
 // ---------------------------------------------------------------------------
 
+func (m *monitorApp) handleContainerCopyShortcut(gtx layout.Context) {
+	if !gtx.Focused(&m.containerLogEditor) {
+		return
+	}
+	for {
+		event, ok := gtx.Event(key.Filter{Name: "C", Required: key.ModShortcut})
+		if !ok {
+			break
+		}
+		keyEvent, ok := event.(key.Event)
+		if !ok || keyEvent.State != key.Press {
+			continue
+		}
+		textValue := m.containerLogEditor.SelectedText()
+		if textValue == "" {
+			continue
+		}
+		writeClipboardWithFallback(gtx, textValue)
+		lines := strings.Count(textValue, "\n") + 1
+		m.setContainerLogActionStatus(fmt.Sprintf("Скопировано: выделенный фрагмент (%d строк, %d симв.)", lines, len([]rune(textValue))))
+	}
+}
+
 func (m *monitorApp) layoutContainers(gtx layout.Context) layout.Dimensions {
 	if m.containerRefreshClick.Clicked(gtx) {
 		m.restartContainers()
@@ -590,6 +612,7 @@ func (m *monitorApp) layoutContainers(gtx layout.Context) layout.Dimensions {
 		updateLogEditor(&m.containerLogEditor, &m.containerLogEditorSource, lines, logRunning && m.containerLogFollow.Value)
 		m.containerLogEditorVersion = logVersion
 	}
+	m.handleContainerCopyShortcut(gtx)
 
 	if m.containerLogLoadClick.Clicked(gtx) && selectedID != "" {
 		m.loadContainerLogs(selectedID, selectedName, logTail, m.containerLogFollow.Value)

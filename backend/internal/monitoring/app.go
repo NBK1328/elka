@@ -2,8 +2,17 @@ package monitoring
 
 import (
 	"context"
-	"elka-desktop/backend/internal/services/ssh"
 	"fmt"
+	"image"
+	"image/color"
+	"io"
+	"log"
+	"os"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
 	"gioui.org/app"
 	"gioui.org/font"
 	"gioui.org/layout"
@@ -14,15 +23,8 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	xssh "golang.org/x/crypto/ssh"
-	"image"
-	"image/color"
-	"io"
-	"log"
-	"os"
-	"runtime/debug"
-	"strings"
-	"sync"
-	"time"
+
+	"elka-desktop/backend/internal/services/ssh"
 )
 
 var (
@@ -47,30 +49,8 @@ const (
 	tabContainers
 )
 
-var tabTitles = []string{ // Connection and sampling state.
-	// Snapshot.
-	// Throttles UI invalidation while a log/tool stream is producing many lines.
-	// Services page.
-	// Tools page.
-	// Details: processes of the selected CPU core, loaded only on click.
-	// Containers page: Docker/Podman detection, containers, compose, swarm and logs.
-	// Overview time range and sampling frequency.
-	// Thresholds page.
-	// Lists.
-	// Gio requires app.Main to own the main goroutine while the window event loop runs in
-	// another goroutine. Without app.Main the macOS NSApplication never finishes launching and
-	// the window stays invisible even though the process and its SSH connections are alive.
-	// The failed frame may have left Gio's internal op stack unbalanced (Reset does not
-	// clear its multi-op flag), so never reuse that buffer. Switch future frames to a fresh
-	// buffer and render the fallback into another new one.
-	// resetLists discards the unfinished state a Gio layout.List keeps when a child panics. Without
-	// this the next frame fails with "unfinished child" forever.
-	// setSampleInterval applies a new remote collector frequency immediately. The active collector
-	// stream is restarted so the next tick uses the selected sleep interval.
-	// Give the editor a visible field background.
-	// The card fills the width it was given even when its content is a short list, so two
-	// cards in a dashboard row have the same outer frame instead of shrinking to the text.
-	"Обзор", "Детали", "Сервисы и логи", "Инструменты", "Пороги", "Контейнеры"}
+var tabTitles = []string{"Обзор", "Детали", "Сервисы и логи", "Инструменты", "Пороги", "Контейнеры"}
+
 var serviceLineOptions = []int{100, 300, 1000, 5000, 10000}
 var serviceFormatOptions = []string{"short-iso", "short", "cat", "json"}
 var sampleIntervalOptions = []int{1, 2, 5, 10, 30, 60}
@@ -81,11 +61,16 @@ type logBuffer struct {
 	version uint64
 }
 
+func normalizeLogLine(line string) string {
+	line = strings.TrimSuffix(line, "\r")
+	return strings.ReplaceAll(line, "\t", "    ")
+}
+
 func (b *logBuffer) Append(line string) {
 	if b.limit <= 0 {
 		b.limit = LogBufferLimit
 	}
-	b.lines = append(b.lines, line)
+	b.lines = append(b.lines, normalizeLogLine(line))
 	if len(b.lines) > b.limit*2 {
 		trimmed := make([]string, b.limit)
 		copy(trimmed, b.lines[len(b.lines)-b.limit:])
@@ -93,22 +78,27 @@ func (b *logBuffer) Append(line string) {
 	}
 	b.version++
 }
+
 func (b *logBuffer) SetLines(lines []string) {
 	if len(lines) > b.limit && b.limit > 0 {
 		lines = lines[len(lines)-b.limit:]
 	}
-	b.lines = append(b.lines[:0], lines...)
+	b.lines = b.lines[:0]
+	for _, line := range lines {
+		b.lines = append(b.lines, normalizeLogLine(line))
+	}
 	b.version++
 }
-func (b *logBuffer) Len() int {
-	return len(b.lines)
-}
+
+func (b *logBuffer) Len() int { return len(b.lines) }
+
 func (b *logBuffer) Visible() []string {
 	if b.limit > 0 && len(b.lines) > b.limit {
 		return b.lines[len(b.lines)-b.limit:]
 	}
 	return b.lines
 }
+
 func (b *logBuffer) Tail(limit int) []string {
 	visible := b.Visible()
 	if len(visible) > limit {
@@ -120,88 +110,105 @@ func (b *logBuffer) Tail(limit int) []string {
 }
 
 type monitorApp struct {
-	cfg                        WindowConfig
-	ctx                        context.Context
-	cancel                     context.CancelFunc
-	window                     *app.Window
-	theme                      *material.Theme
-	mu                         sync.RWMutex
-	thresholds                 Thresholds
-	activeTab                  int
-	tabClicks                  [6]widget.Clickable
-	status                     string
-	connected                  bool
-	current                    Sample
-	hasCurrent                 bool
-	history                    []Sample
-	lastError                  string
-	samplingDone               chan struct{}
-	cmdMu                      sync.Mutex
-	cmdClient                  *xssh.Client
-	cmdJumps                   []*xssh.Client
-	snapshotClick              widget.Clickable
-	snapshotStatus             string
-	invalidMu                  sync.Mutex
-	lastInvalidate             time.Time
-	servicesLoading            bool
-	servicesLoaded             bool
-	servicesError              string
-	services                   []ServiceUnit
-	serviceClicks              []widget.Clickable
-	serviceFilter              widget.Editor
-	selectedService            string
-	selectedServiceIndex       int
-	serviceLines               int
-	serviceFormat              string
-	serviceFollow              widget.Bool
-	serviceLogLines            logBuffer
-	serviceLogList             layout.List
-	serviceLogStatus           string
-	serviceLogActionStatus     string
-	serviceLogGeneration       int
-	serviceLogCancel           context.CancelFunc
-	serviceLogRunning          bool
-	serviceLogExporting        bool
-	serviceLogEditor           widget.Editor
-	serviceLogEditorVersion    uint64
-	serviceLogEditorSource     string
-	serviceLinesClicks         [5]widget.Clickable
-	serviceFormatClicks        [4]widget.Clickable
-	serviceLoadClick           widget.Clickable
-	serviceStopClick           widget.Clickable
-	serviceLogCopyClick        widget.Clickable
-	serviceLogSelectAllClick   widget.Clickable
-	serviceLogExportClick      widget.Clickable
-	servicesRefreshClick       widget.Clickable
-	toolTabs                   int
-	toolTabClicks              [3]widget.Clickable
-	tcpdumpIface               widget.Editor
-	tcpdumpFilter              widget.Editor
-	tcpdumpPackets             widget.Editor
-	tcpdumpSudo                widget.Bool
-	tailPath                   widget.Editor
-	tailFollow                 widget.Bool
-	grepPath                   widget.Editor
-	grepPattern                widget.Editor
-	grepIgnoreCase             widget.Bool
-	grepFixed                  widget.Bool
-	toolLines                  widget.Editor
-	toolStartClick             widget.Clickable
-	toolStopClick              widget.Clickable
-	toolRunning                bool
-	toolCancel                 context.CancelFunc
-	toolOutput                 logBuffer
-	toolList                   layout.List
-	toolStatus                 string
-	toolKind                   string
-	coreClicks                 []widget.Clickable
-	coreProcessesCore          int
-	coreProcessesName          string
-	coreProcesses              []CoreProcess
-	coreProcessesLoading       bool
-	coreProcessesError         string
-	coreProcessesRefresh       widget.Clickable
-	coreProcessesClose         widget.Clickable
+	cfg    WindowConfig
+	ctx    context.Context
+	cancel context.CancelFunc
+	window *app.Window
+	theme  *material.Theme
+
+	mu         sync.RWMutex
+	thresholds Thresholds
+
+	activeTab int
+	tabClicks [6]widget.Clickable
+
+	// Connection and sampling state.
+	status       string
+	connected    bool
+	current      Sample
+	hasCurrent   bool
+	history      []Sample
+	lastError    string
+	samplingDone chan struct{}
+
+	cmdMu     sync.Mutex
+	cmdClient *xssh.Client
+	cmdJumps  []*xssh.Client
+
+	// Snapshot.
+	snapshotClick  widget.Clickable
+	snapshotStatus string
+
+	// Throttles UI invalidation while a log/tool stream is producing many lines.
+	invalidMu      sync.Mutex
+	lastInvalidate time.Time
+
+	// Services page.
+	servicesLoading          bool
+	servicesLoaded           bool
+	servicesError            string
+	services                 []ServiceUnit
+	serviceClicks            []widget.Clickable
+	serviceFilter            widget.Editor
+	selectedService          string
+	selectedServiceIndex     int
+	serviceLines             int
+	serviceFormat            string
+	serviceFollow            widget.Bool
+	serviceLogLines          logBuffer
+	serviceLogList           layout.List
+	serviceLogStatus         string
+	serviceLogActionStatus   string
+	serviceLogGeneration     int
+	serviceLogCancel         context.CancelFunc
+	serviceLogRunning        bool
+	serviceLogExporting      bool
+	serviceLogEditor         widget.Editor
+	serviceLogEditorVersion  uint64
+	serviceLogEditorSource   string
+	serviceLinesClicks       [5]widget.Clickable
+	serviceFormatClicks      [4]widget.Clickable
+	serviceLoadClick         widget.Clickable
+	serviceStopClick         widget.Clickable
+	serviceLogCopyClick      widget.Clickable
+	serviceLogSelectAllClick widget.Clickable
+	serviceLogExportClick    widget.Clickable
+	servicesRefreshClick     widget.Clickable
+
+	// Tools page.
+	toolTabs       int
+	toolTabClicks  [3]widget.Clickable
+	tcpdumpIface   widget.Editor
+	tcpdumpFilter  widget.Editor
+	tcpdumpPackets widget.Editor
+	tcpdumpSudo    widget.Bool
+	tailPath       widget.Editor
+	tailFollow     widget.Bool
+	grepPath       widget.Editor
+	grepPattern    widget.Editor
+	grepIgnoreCase widget.Bool
+	grepFixed      widget.Bool
+	toolLines      widget.Editor
+	toolStartClick widget.Clickable
+	toolStopClick  widget.Clickable
+	toolRunning    bool
+	toolCancel     context.CancelFunc
+	toolOutput     logBuffer
+	toolList       layout.List
+	toolStatus     string
+	toolKind       string
+
+	// Details: processes of the selected CPU core, loaded only on click.
+	coreClicks           []widget.Clickable
+	coreProcessesCore    int
+	coreProcessesName    string
+	coreProcesses        []CoreProcess
+	coreProcessesLoading bool
+	coreProcessesError   string
+	coreProcessesRefresh widget.Clickable
+	coreProcessesClose   widget.Clickable
+
+	// Containers page: Docker/Podman detection, containers, compose, swarm and logs.
 	containersStarted          bool
 	containerGeneration        int
 	containerCancel            context.CancelFunc
@@ -246,27 +253,33 @@ type monitorApp struct {
 	containerLogGeneration     int
 	containerLogTail           int
 	containerLogFollow         widget.Bool
-	containerLogTailClicks     [3]widget.Clickable
+	containerLogTailClicks     [5]widget.Clickable
 	containerLogLoadClick      widget.Clickable
 	containerLogStopClick      widget.Clickable
 	containerLogCopyClick      widget.Clickable
 	containerLogSelectAllClick widget.Clickable
 	containerLogExportClick    widget.Clickable
-	chartRangeEditor           widget.Editor
-	chartRangeStatus           string
-	chartMinutes               float64
-	sampleInterval             int
-	sampleIntervalClicks       [6]widget.Clickable
-	collectorCancel            context.CancelFunc
-	collectorGeneration        int
-	thresholdEditors           map[string]*widget.Editor
-	thresholdApply             widget.Clickable
-	thresholdStatus            string
-	overviewList               layout.List
-	detailsList                layout.List
-	toolsList                  layout.List
-	thresholdsList             layout.List
-	servicesList               layout.List
+
+	// Overview time range and sampling frequency.
+	chartRangeEditor     widget.Editor
+	chartRangeStatus     string
+	chartMinutes         float64
+	sampleInterval       int
+	sampleIntervalClicks [6]widget.Clickable
+	collectorCancel      context.CancelFunc
+	collectorGeneration  int
+
+	// Thresholds page.
+	thresholdEditors map[string]*widget.Editor
+	thresholdApply   widget.Clickable
+	thresholdStatus  string
+
+	// Lists.
+	overviewList   layout.List
+	detailsList    layout.List
+	toolsList      layout.List
+	thresholdsList layout.List
+	servicesList   layout.List
 }
 
 func RunFromStdin() error {
@@ -293,12 +306,17 @@ func RunFromStdin() error {
 	}()
 	return runWithParent(cfg, parentClosed)
 }
+
 func Run(cfg WindowConfig) error {
 	return runWithParent(cfg, nil)
 }
+
 func runWithParent(cfg WindowConfig, parentClosed <-chan struct{}) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := newMonitorApp(ctx, cancel, cfg)
+	// Gio requires app.Main to own the main goroutine while the window event loop runs in
+	// another goroutine. Without app.Main the macOS NSApplication never finishes launching and
+	// the window stays invisible even though the process and its SSH connections are alive.
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -326,11 +344,51 @@ func runWithParent(cfg WindowConfig, parentClosed <-chan struct{}) error {
 	app.Main()
 	return nil
 }
+
 func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowConfig) *monitorApp {
 	theme := material.NewTheme()
-	theme.Palette = material.Palette{Bg: colorBg, Fg: colorFg, ContrastBg: color.NRGBA{R: 63, G: 63, B: 70, A: 255}, ContrastFg: colorFg}
+	theme.Palette = material.Palette{
+		Bg:         colorBg,
+		Fg:         colorFg,
+		ContrastBg: color.NRGBA{R: 63, G: 63, B: 70, A: 255},
+		ContrastFg: colorFg,
+	}
 	theme.TextSize = 15
-	m := &monitorApp{cfg: cfg, ctx: ctx, cancel: cancel, theme: theme, thresholds: loadThresholds(cfg.AppDir), chartMinutes: 5, sampleInterval: 1, coreProcessesCore: -1, status: "Подключение…", serviceLines: 100, serviceFormat: "short-iso", serviceLogLines: logBuffer{limit: LogBufferLimit}, serviceLogList: layout.List{Axis: layout.Vertical, ScrollToEnd: true}, serviceLogEditor: newLogEditor(), containerRuntime: ContainerRuntime{}, containerKick: make(chan struct{}, 1), containerHistory: make(map[string][]ContainerSample), containerPrevCounters: make(map[string]containerCounters), containerLogLines: logBuffer{limit: LogBufferLimit}, containerLogEditor: newLogEditor(), containerLogTail: 100, containerFilter: widget.Editor{SingleLine: true}, containerList: layout.List{Axis: layout.Vertical}, composeList: layout.List{Axis: layout.Vertical}, swarmList: layout.List{Axis: layout.Vertical}, overviewList: layout.List{Axis: layout.Vertical}, detailsList: layout.List{Axis: layout.Vertical}, servicesList: layout.List{Axis: layout.Vertical}, toolsList: layout.List{Axis: layout.Vertical}, thresholdsList: layout.List{Axis: layout.Vertical}, toolOutput: logBuffer{limit: LogBufferLimit}, toolList: layout.List{Axis: layout.Vertical, ScrollToEnd: true}, thresholdEditors: make(map[string]*widget.Editor)}
+	m := &monitorApp{
+		cfg:                   cfg,
+		ctx:                   ctx,
+		cancel:                cancel,
+		theme:                 theme,
+		thresholds:            loadThresholds(cfg.AppDir),
+		chartMinutes:          5,
+		sampleInterval:        1,
+		coreProcessesCore:     -1,
+		status:                "Подключение…",
+		serviceLines:          100,
+		serviceFormat:         "short-iso",
+		serviceLogLines:       logBuffer{limit: LogBufferLimit},
+		serviceLogList:        layout.List{Axis: layout.Vertical, ScrollToEnd: true},
+		serviceLogEditor:      newLogEditor(),
+		containerRuntime:      ContainerRuntime{},
+		containerKick:         make(chan struct{}, 1),
+		containerHistory:      make(map[string][]ContainerSample),
+		containerPrevCounters: make(map[string]containerCounters),
+		containerLogLines:     logBuffer{limit: LogBufferLimit},
+		containerLogEditor:    newLogEditor(),
+		containerLogTail:      100,
+		containerFilter:       widget.Editor{SingleLine: true},
+		containerList:         layout.List{Axis: layout.Vertical},
+		composeList:           layout.List{Axis: layout.Vertical},
+		swarmList:             layout.List{Axis: layout.Vertical},
+		overviewList:          layout.List{Axis: layout.Vertical},
+		detailsList:           layout.List{Axis: layout.Vertical},
+		servicesList:          layout.List{Axis: layout.Vertical},
+		toolsList:             layout.List{Axis: layout.Vertical},
+		thresholdsList:        layout.List{Axis: layout.Vertical},
+		toolOutput:            logBuffer{limit: LogBufferLimit},
+		toolList:              layout.List{Axis: layout.Vertical, ScrollToEnd: true},
+		thresholdEditors:      make(map[string]*widget.Editor),
+	}
 	for i := range serviceLineOptions {
 		_ = i
 	}
@@ -360,14 +418,17 @@ func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowCon
 	m.grepFixed.Value = true
 	return m
 }
+
 func (m *monitorApp) runWindow() error {
 	window := &app.Window{}
 	m.window = window
 	window.Option(app.Title("Elka Monitoring — " + m.cfg.Title))
 	window.Option(app.Size(unit.Dp(1280), unit.Dp(860)))
 	window.Option(app.MinSize(unit.Dp(980), unit.Dp(640)))
+
 	go m.startCollector()
 	go m.loadServices()
+
 	ops := new(op.Ops)
 	for {
 		switch e := window.Event().(type) {
@@ -391,6 +452,9 @@ func (m *monitorApp) runWindow() error {
 				e.Frame(ops)
 				continue
 			}
+			// The failed frame may have left Gio's internal op stack unbalanced (Reset does not
+			// clear its multi-op flag), so never reuse that buffer. Switch future frames to a fresh
+			// buffer and render the fallback into another new one.
 			ops = new(op.Ops)
 			fresh := new(op.Ops)
 			fallbackGtx := app.NewContext(fresh, e)
@@ -406,21 +470,27 @@ func (m *monitorApp) runWindow() error {
 		}
 	}
 }
+
 func (m *monitorApp) drawFatalError(gtx layout.Context, message string) {
 	paint.FillShape(gtx.Ops, colorBg, clip.Rect{Max: gtx.Constraints.Max}.Op())
 	layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Мониторинг не смог отрисовать данные", 18, colorFg)
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			label := material.Label(m.theme, 14, message)
-			label.Color = colorCrit
-			label.MaxLines = 6
-			return label.Layout(gtx)
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return m.label(gtx, "Для подробностей включите диагностический лог мониторинга в настройках приложения.", 13, colorMuted)
-		}))
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Мониторинг не смог отрисовать данные", 18, colorFg)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				label := material.Label(m.theme, 14, message)
+				label.Color = colorCrit
+				label.MaxLines = 6
+				return label.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Для подробностей включите диагностический лог мониторинга в настройках приложения.", 13, colorMuted)
+			}),
+		)
 	})
 }
+
 func (m *monitorApp) shutdown() {
 	m.cancel()
 	m.mu.Lock()
@@ -464,6 +534,8 @@ func (m *monitorApp) shutdown() {
 	m.cmdMu.Unlock()
 }
 
+// resetLists discards the unfinished state a Gio layout.List keeps when a child panics. Without
+// this the next frame fails with "unfinished child" forever.
 func (m *monitorApp) resetLists() {
 	m.overviewList = layout.List{Axis: layout.Vertical}
 	m.detailsList = layout.List{Axis: layout.Vertical}
@@ -476,11 +548,13 @@ func (m *monitorApp) resetLists() {
 	m.composeList = layout.List{Axis: layout.Vertical}
 	m.swarmList = layout.List{Axis: layout.Vertical}
 }
+
 func (m *monitorApp) invalidate() {
 	if m.window != nil {
 		m.window.Invalidate()
 	}
 }
+
 func (m *monitorApp) throttledInvalidate() {
 	m.invalidMu.Lock()
 	now := time.Now()
@@ -492,6 +566,7 @@ func (m *monitorApp) throttledInvalidate() {
 	m.invalidMu.Unlock()
 	m.invalidate()
 }
+
 func (m *monitorApp) sampleIntervalSeconds() int {
 	m.mu.RLock()
 	interval := m.sampleInterval
@@ -505,6 +580,8 @@ func (m *monitorApp) sampleIntervalSeconds() int {
 	return interval
 }
 
+// setSampleInterval applies a new remote collector frequency immediately. The active collector
+// stream is restarted so the next tick uses the selected sleep interval.
 func (m *monitorApp) setSampleInterval(seconds int) {
 	if seconds < 1 {
 		seconds = 1
@@ -525,6 +602,7 @@ func (m *monitorApp) setSampleInterval(seconds int) {
 	}
 	m.invalidate()
 }
+
 func (m *monitorApp) startCollector() {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -597,6 +675,7 @@ func (m *monitorApp) startCollector() {
 		}
 	}
 }
+
 func (m *monitorApp) commandClient(ctx context.Context) (*xssh.Client, error) {
 	m.cmdMu.Lock()
 	defer m.cmdMu.Unlock()
@@ -624,6 +703,7 @@ func (m *monitorApp) commandClient(ctx context.Context) (*xssh.Client, error) {
 	}()
 	return client, nil
 }
+
 func (m *monitorApp) closeCommandClient() {
 	m.cmdMu.Lock()
 	if m.cmdClient != nil {
@@ -636,37 +716,50 @@ func (m *monitorApp) closeCommandClient() {
 	m.cmdJumps = nil
 	m.cmdMu.Unlock()
 }
+
 func (m *monitorApp) layout(gtx layout.Context) {
 	paint.FillShape(gtx.Ops, colorBg, clip.Rect{Max: gtx.Constraints.Max}.Op())
-	layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(m.layoutToolbar), layout.Rigid(m.layoutTabs), layout.Flexed(1, m.layoutContent))
+	layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(m.layoutToolbar),
+		layout.Rigid(m.layoutTabs),
+		layout.Flexed(1, m.layoutContent),
+	)
 }
+
 func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	if m.snapshotClick.Clicked(gtx) {
 		m.takeSnapshot()
 	}
 	return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m.label(gtx, "Elka Monitoring — "+m.cfg.Title, 20, colorFg)
-			}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				m.mu.RLock()
-				status := m.status
-				errText := m.lastError
-				m.mu.RUnlock()
-				text := fmt.Sprintf("Хост: %s · %s", m.cfg.Host, status)
-				if errText != "" {
-					text += " · " + errText
-				}
-				return m.label(gtx, text, 14, colorMuted)
-			}))
-		}), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			btn := material.Button(m.theme, &m.snapshotClick, "Снапшот")
-			btn.Background = colorAccent
-			btn.Color = colorBg
-			return btn.Layout(gtx)
-		}))
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, "Elka Monitoring — "+m.cfg.Title, 20, colorFg)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						m.mu.RLock()
+						status := m.status
+						errText := m.lastError
+						m.mu.RUnlock()
+						text := fmt.Sprintf("Хост: %s · %s", m.cfg.Host, status)
+						if errText != "" {
+							text += " · " + errText
+						}
+						return m.label(gtx, text, 14, colorMuted)
+					}),
+				)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				btn := material.Button(m.theme, &m.snapshotClick, "Снапшот")
+				btn.Background = colorAccent
+				btn.Color = colorBg
+				return btn.Layout(gtx)
+			}),
+		)
 	})
 }
+
 func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 	m.mu.RLock()
 	snapshotStatus := m.snapshotStatus
@@ -691,13 +784,16 @@ func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return material.Clickable(gtx, &m.tabClicks[index], func(gtx layout.Context) layout.Dimensions {
 						return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return layout.Stack{Alignment: layout.Center}.Layout(gtx, layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-								rect := image.Rectangle{Max: gtx.Constraints.Min}
-								paint.FillShape(gtx.Ops, background, clip.UniformRRect(rect, gtx.Dp(unit.Dp(6))).Op(gtx.Ops))
-								return layout.Dimensions{Size: gtx.Constraints.Min}
-							}), layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, title, 14, textColor)
-							}))
+							return layout.Stack{Alignment: layout.Center}.Layout(gtx,
+								layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+									rect := image.Rectangle{Max: gtx.Constraints.Min}
+									paint.FillShape(gtx.Ops, background, clip.UniformRRect(rect, gtx.Dp(unit.Dp(6))).Op(gtx.Ops))
+									return layout.Dimensions{Size: gtx.Constraints.Min}
+								}),
+								layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+									return m.label(gtx, title, 14, textColor)
+								}),
+							)
 						})
 					})
 				})
@@ -714,6 +810,7 @@ func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 	})
 }
+
 func (m *monitorApp) layoutContent(gtx layout.Context) layout.Dimensions {
 	switch m.activeTab {
 	case tabOverview:
@@ -732,12 +829,14 @@ func (m *monitorApp) layoutContent(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	}
 }
+
 func (m *monitorApp) label(gtx layout.Context, text string, size unit.Sp, color color.NRGBA) layout.Dimensions {
 	label := material.Label(m.theme, size, text)
 	label.Color = color
 	label.Font = font.Font{Typeface: m.theme.Face}
 	return label.Layout(gtx)
 }
+
 func (m *monitorApp) editor(gtx layout.Context, editor *widget.Editor, hint string) layout.Dimensions {
 	if gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.X < 1<<30 {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -747,29 +846,50 @@ func (m *monitorApp) editor(gtx layout.Context, editor *widget.Editor, hint stri
 	style.HintColor = colorMuted
 	style.TextSize = 14
 	style.SelectionColor = colorAccent
-	return layout.Stack{}.Layout(gtx, layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-		rect := image.Rectangle{Max: gtx.Constraints.Min}
-		paint.FillShape(gtx.Ops, colorInput, clip.UniformRRect(rect, gtx.Dp(unit.Dp(5))).Op(gtx.Ops))
-		return layout.Dimensions{Size: gtx.Constraints.Min}
-	}), layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(6)).Layout(gtx, style.Layout)
-	}))
+	// Give the editor a visible field background.
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			rect := image.Rectangle{Max: gtx.Constraints.Min}
+			paint.FillShape(gtx.Ops, colorInput, clip.UniformRRect(rect, gtx.Dp(unit.Dp(5))).Op(gtx.Ops))
+			return layout.Dimensions{Size: gtx.Constraints.Min}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(unit.Dp(6)).Layout(gtx, style.Layout)
+		}),
+	)
 }
+
 func (m *monitorApp) card(gtx layout.Context, child layout.Widget) layout.Dimensions {
-	return layout.Stack{}.Layout(gtx, layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-		rect := image.Rectangle{Max: gtx.Constraints.Min}
-		paint.FillShape(gtx.Ops, colorCard, clip.UniformRRect(rect, gtx.Dp(unit.Dp(8))).Op(gtx.Ops))
-		return layout.Dimensions{Size: gtx.Constraints.Min}
-	}), layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-		if gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.X < 1<<30 {
-			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		}
-		return layout.UniformInset(unit.Dp(10)).Layout(gtx, child)
-	}))
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			rect := image.Rectangle{Max: gtx.Constraints.Min}
+			paint.FillShape(gtx.Ops, colorCard, clip.UniformRRect(rect, gtx.Dp(unit.Dp(8))).Op(gtx.Ops))
+			return layout.Dimensions{Size: gtx.Constraints.Min}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			// The card fills the width it was given even when its content is a short list, so two
+			// cards in a dashboard row have the same outer frame instead of shrinking to the text.
+			if gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.X < 1<<30 {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			}
+			return layout.UniformInset(unit.Dp(10)).Layout(gtx, child)
+		}),
+	)
 }
+
 func (m *monitorApp) takeSnapshot() {
 	m.mu.RLock()
-	snapshot := Snapshot{GeneratedAt: time.Now().Format(time.RFC3339), Host: m.cfg.Host, Title: m.cfg.Title, SampleCount: len(m.history), BufferLimit: SampleBufferLimit, LogBufferLimit: LogBufferLimit, Thresholds: m.thresholds, ServiceLogs: m.serviceLogLines.Tail(MaxSnapshotToolLines), ToolOutput: m.toolOutput.Tail(MaxSnapshotToolLines)}
+	snapshot := Snapshot{
+		GeneratedAt:    time.Now().Format(time.RFC3339),
+		Host:           m.cfg.Host,
+		Title:          m.cfg.Title,
+		SampleCount:    len(m.history),
+		BufferLimit:    SampleBufferLimit,
+		LogBufferLimit: LogBufferLimit,
+		Thresholds:     m.thresholds,
+		ServiceLogs:    m.serviceLogLines.Tail(MaxSnapshotToolLines),
+		ToolOutput:     m.toolOutput.Tail(MaxSnapshotToolLines),
+	}
 	if m.hasCurrent {
 		current := m.current
 		snapshot.Current = &current
@@ -780,6 +900,7 @@ func (m *monitorApp) takeSnapshot() {
 	snapshot.History = make([]Sample, len(m.history))
 	copy(snapshot.History, m.history)
 	m.mu.RUnlock()
+
 	m.mu.Lock()
 	m.snapshotStatus = "Выбор папки для снапшота…"
 	m.mu.Unlock()
@@ -811,6 +932,7 @@ func (m *monitorApp) takeSnapshot() {
 		m.invalidate()
 	}()
 }
+
 func (m *monitorApp) syncThresholdEditors() {
 	set := func(key string, value float64) {
 		if editor, ok := m.thresholdEditors[key]; ok {
@@ -833,6 +955,7 @@ func (m *monitorApp) syncThresholdEditors() {
 	set("loadWarn", t.LoadPerCoreWarn)
 	set("loadCrit", t.LoadPerCoreCrit)
 }
+
 func (m *monitorApp) historyCopy() []Sample {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -840,6 +963,7 @@ func (m *monitorApp) historyCopy() []Sample {
 	copy(out, m.history)
 	return out
 }
+
 func (m *monitorApp) formatStatus() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -849,6 +973,7 @@ func (m *monitorApp) formatStatus() string {
 	}
 	return text
 }
+
 func (m *monitorApp) statusLine() string {
 	return strings.TrimSpace(m.snapshotStatus)
 }
