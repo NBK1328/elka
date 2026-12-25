@@ -11,6 +11,7 @@ export class AppSettings {
     "showSidebarToggle": boolean;
     "serverMetrics": boolean;
     "inputBroadcastProtection": boolean;
+    "monitorDebugLog": boolean;
     "hostViewMode": string;
     "groupViewMode": string;
     "appBackgroundColor"?: string;
@@ -53,6 +54,9 @@ export class AppSettings {
         if (!("inputBroadcastProtection" in $$source)) {
             this["inputBroadcastProtection"] = true;
         }
+        if (!("monitorDebugLog" in $$source)) {
+            this["monitorDebugLog"] = false;
+        }
         if (!("hostViewMode" in $$source)) {
             this["hostViewMode"] = "";
         }
@@ -70,10 +74,10 @@ export class AppSettings {
      * Creates a new AppSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): AppSettings {
-        const $$createField23_0 = $$createType1;
+        const $$createField25_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("savedPalettes" in $$parsedSource) {
-            $$parsedSource["savedPalettes"] = $$createField23_0($$parsedSource["savedPalettes"]);
+            $$parsedSource["savedPalettes"] = $$createField25_0($$parsedSource["savedPalettes"]);
         }
         return new AppSettings($$parsedSource as Partial<AppSettings>);
     }

@@ -236,6 +236,7 @@ export function SettingsPage() {
     const [passwordDialogMode, setPasswordDialogMode] = useState<"change" | "set">("change");
     const [isDisablePasswordOpen, setIsDisablePasswordOpen] = useState(false);
     const [disablePassword, setDisablePassword] = useState("");
+    const [monitorDebugLog, setMonitorDebugLog] = useState(false);
 
     useEffect(() => setAppearanceDraft(appearance), [appearance]);
 
@@ -257,6 +258,7 @@ export function SettingsPage() {
         SettingsService.GetSettings()
             .then((settings) => {
                 setVaultDirectory(settings.vaultDirectory || "");
+                setMonitorDebugLog(settings.monitorDebugLog === true);
                 // Guard against a settings file that predates the field, and against a palette whose
                 // name never made it to disk: an empty label would render as a blank dropdown row.
                 setSavedPalettes((settings.savedPalettes || []).filter((palette) => palette.name?.trim()));
@@ -356,6 +358,16 @@ export function SettingsPage() {
             const current = await SettingsService.GetSettings();
             await SettingsService.SaveSettings(new AppSettings({...current, inputBroadcastProtection: enabled}));
             setInputBroadcastProtection(enabled);
+        } catch (error) {
+            handleAppError(error);
+        }
+    };
+
+    const changeMonitorDebugLog = async (enabled: boolean) => {
+        try {
+            const current = await SettingsService.GetSettings();
+            await SettingsService.SaveSettings(new AppSettings({...current, monitorDebugLog: enabled}));
+            setMonitorDebugLog(enabled);
         } catch (error) {
             handleAppError(error);
         }
@@ -675,6 +687,18 @@ export function SettingsPage() {
                             id="server_metrics-switch"
                             checked={serverMetrics}
                             onCheckedChange={(checked) => void changeServerMetrics(checked)}
+                        />
+                    </label>
+
+                    <label htmlFor="monitor_debug_log-switch" className="flex cursor-pointer items-center justify-between gap-4">
+                        <div className="flex flex-col">
+                            <span className="text-sm font-medium text-foreground">{t("monitor_debug_log_title")}</span>
+                            <span className="text-xs text-muted-foreground">{t("monitor_debug_log_desc")}</span>
+                        </div>
+                        <Switch
+                            id="monitor_debug_log-switch"
+                            checked={monitorDebugLog}
+                            onCheckedChange={(checked) => void changeMonitorDebugLog(checked)}
                         />
                     </label>
 

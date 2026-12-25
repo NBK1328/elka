@@ -6,6 +6,7 @@ import (
 	"elka-desktop/backend/cmd/elka-desktop/env"
 	"elka-desktop/backend/internal/dbgen"
 	"elka-desktop/backend/internal/migration"
+	"elka-desktop/backend/internal/monitoring"
 	"elka-desktop/backend/internal/services/auth"
 	"elka-desktop/backend/internal/services/blob"
 	"elka-desktop/backend/internal/services/settings"
@@ -58,6 +59,14 @@ const legacyLogFileName = "terminator.log"
 const crashLogFileName = "crash.log"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--monitor-helper" {
+		if err := monitoring.RunFromStdin(); err != nil {
+			fmt.Fprintf(os.Stderr, "monitoring helper: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	velopack.Run(velopack.App{
 		AutoApplyOnStartup: true,
 	})
@@ -197,8 +206,10 @@ func main() {
 	groupService := blob.NewGroupService(queries, v)
 	updaterService := updater.NewUpdaterService(updaterEmitter, appDir)
 
+	monitorService := monitoring.NewService(sshService, appDir)
 	app.RegisterService(application.NewService(authService))
 	app.RegisterService(application.NewService(sshService))
+	app.RegisterService(application.NewService(monitorService))
 	app.RegisterService(application.NewService(hostService))
 	app.RegisterService(application.NewService(hostTransferService))
 	app.RegisterService(application.NewService(keyService))
@@ -238,6 +249,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Monitoring windows are children of this process: close their parent-lifetime pipes before
+	// exiting or restarting so they disappear together with the main application.
+	monitorService.CloseAll()
 	if restartVault.Load() {
 		if err = db.Close(); err != nil {
 			slog.Error("failed to close the current vault", "error", err)

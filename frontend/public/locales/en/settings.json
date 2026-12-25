@@ -110,5 +110,9 @@
   "restore_sessions_title": "Restore tabs on startup",
   "restore_sessions_desc": "Reopen the tabs that were open when the app was closed. Passwords are taken from the vault, never from the saved layout.",
   "input_broadcast_protection_title": "Input broadcast protection",
-  "input_broadcast_protection_desc": "Automatically turn off input broadcast when the app restarts or when leaving a split screen for another tab."
+  "input_broadcast_protection_desc": "Automatically turn off input broadcast when the app restarts or when leaving a split screen for another tab.",
+  "monitoring_title": "Monitoring",
+  "monitoring_no_session": "No active SSH session for monitoring",
+  "monitor_debug_log_title": "Monitoring debug log",
+  "monitor_debug_log_desc": "Write monitoring window diagnostics to monitor-helper.log. Off by default."
 }

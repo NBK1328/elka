@@ -1,0 +1,818 @@
+package monitoring
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"io"
+	"log"
+	"os"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"gioui.org/app"
+	"gioui.org/font"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+	xssh "golang.org/x/crypto/ssh"
+
+	"elka-desktop/backend/internal/services/ssh"
+)
+
+var (
+	colorBg     = color.NRGBA{R: 9, G: 9, B: 11, A: 255}
+	colorCard   = color.NRGBA{R: 24, G: 24, B: 27, A: 255}
+	colorInput  = color.NRGBA{R: 39, G: 39, B: 42, A: 255}
+	colorBorder = color.NRGBA{R: 63, G: 63, B: 70, A: 255}
+	colorFg     = color.NRGBA{R: 250, G: 250, B: 250, A: 255}
+	colorMuted  = color.NRGBA{R: 161, G: 161, B: 170, A: 255}
+	colorAccent = color.NRGBA{R: 56, G: 189, B: 248, A: 255}
+	colorGood   = color.NRGBA{R: 52, G: 211, B: 153, A: 255}
+	colorWarn   = color.NRGBA{R: 245, G: 158, B: 11, A: 255}
+	colorCrit   = color.NRGBA{R: 239, G: 68, B: 68, A: 255}
+)
+
+const (
+	tabOverview = iota
+	tabDetails
+	tabServices
+	tabTools
+	tabThresholds
+)
+
+var tabTitles = []string{"Обзор", "Детали", "Сервисы и логи", "Инструменты", "Пороги"}
+
+var serviceLineOptions = []int{100, 300, 1000, 5000, 10000}
+var serviceFormatOptions = []string{"short-iso", "short", "cat", "json"}
+
+type logBuffer struct {
+	lines   []string
+	limit   int
+	version uint64
+}
+
+func (b *logBuffer) Append(line string) {
+	if b.limit <= 0 {
+		b.limit = LogBufferLimit
+	}
+	b.lines = append(b.lines, line)
+	if len(b.lines) > b.limit*2 {
+		trimmed := make([]string, b.limit)
+		copy(trimmed, b.lines[len(b.lines)-b.limit:])
+		b.lines = trimmed
+	}
+	b.version++
+}
+
+func (b *logBuffer) SetLines(lines []string) {
+	if len(lines) > b.limit && b.limit > 0 {
+		lines = lines[len(lines)-b.limit:]
+	}
+	b.lines = append(b.lines[:0], lines...)
+	b.version++
+}
+
+func (b *logBuffer) Len() int { return len(b.lines) }
+
+func (b *logBuffer) Visible() []string {
+	if b.limit > 0 && len(b.lines) > b.limit {
+		return b.lines[len(b.lines)-b.limit:]
+	}
+	return b.lines
+}
+
+func (b *logBuffer) Tail(limit int) []string {
+	visible := b.Visible()
+	if len(visible) > limit {
+		visible = visible[len(visible)-limit:]
+	}
+	out := make([]string, len(visible))
+	copy(out, visible)
+	return out
+}
+
+type monitorApp struct {
+	cfg    WindowConfig
+	ctx    context.Context
+	cancel context.CancelFunc
+	window *app.Window
+	theme  *material.Theme
+
+	mu         sync.RWMutex
+	thresholds Thresholds
+
+	activeTab int
+	tabClicks [5]widget.Clickable
+
+	// Connection and sampling state.
+	status       string
+	connected    bool
+	current      Sample
+	hasCurrent   bool
+	history      []Sample
+	lastError    string
+	samplingDone chan struct{}
+
+	cmdMu     sync.Mutex
+	cmdClient *xssh.Client
+	cmdJumps  []*xssh.Client
+
+	// Snapshot.
+	snapshotClick  widget.Clickable
+	snapshotStatus string
+
+	// Throttles UI invalidation while a log/tool stream is producing many lines.
+	invalidMu      sync.Mutex
+	lastInvalidate time.Time
+
+	// Services page.
+	servicesLoading          bool
+	servicesLoaded           bool
+	servicesError            string
+	services                 []ServiceUnit
+	serviceClicks            []widget.Clickable
+	serviceFilter            widget.Editor
+	selectedService          string
+	selectedServiceIndex     int
+	serviceLines             int
+	serviceFormat            string
+	serviceFollow            widget.Bool
+	serviceLogLines          logBuffer
+	serviceLogList           layout.List
+	serviceLogStatus         string
+	serviceLogActionStatus   string
+	serviceLogCancel         context.CancelFunc
+	serviceLogRunning        bool
+	serviceLogExporting      bool
+	serviceLogEditor         widget.Editor
+	serviceLogEditorVersion  uint64
+	serviceLogEditorSource   string
+	serviceLinesClicks       [5]widget.Clickable
+	serviceFormatClicks      [4]widget.Clickable
+	serviceLoadClick         widget.Clickable
+	serviceStopClick         widget.Clickable
+	serviceLogCopyClick      widget.Clickable
+	serviceLogSelectAllClick widget.Clickable
+	serviceLogExportClick    widget.Clickable
+	servicesRefreshClick     widget.Clickable
+
+	// Tools page.
+	toolTabs       int
+	toolTabClicks  [3]widget.Clickable
+	tcpdumpIface   widget.Editor
+	tcpdumpFilter  widget.Editor
+	tcpdumpPackets widget.Editor
+	tcpdumpSudo    widget.Bool
+	tailPath       widget.Editor
+	tailFollow     widget.Bool
+	grepPath       widget.Editor
+	grepPattern    widget.Editor
+	grepIgnoreCase widget.Bool
+	grepFixed      widget.Bool
+	toolLines      widget.Editor
+	toolStartClick widget.Clickable
+	toolStopClick  widget.Clickable
+	toolRunning    bool
+	toolCancel     context.CancelFunc
+	toolOutput     logBuffer
+	toolList       layout.List
+	toolStatus     string
+	toolKind       string
+
+	// Details: processes of the selected CPU core, loaded only on click.
+	coreClicks           []widget.Clickable
+	coreProcessesCore    int
+	coreProcessesName    string
+	coreProcesses        []CoreProcess
+	coreProcessesLoading bool
+	coreProcessesError   string
+	coreProcessesRefresh widget.Clickable
+	coreProcessesClose   widget.Clickable
+
+	// Overview time range.
+	chartRangeEditor widget.Editor
+	chartRangeStatus string
+	chartMinutes     float64
+
+	// Thresholds page.
+	thresholdEditors map[string]*widget.Editor
+	thresholdApply   widget.Clickable
+	thresholdStatus  string
+
+	// Lists.
+	overviewList   layout.List
+	detailsList    layout.List
+	toolsList      layout.List
+	thresholdsList layout.List
+	servicesList   layout.List
+}
+
+func RunFromStdin() error {
+	cfg, err := ReadWindowConfig(os.Stdin)
+	if !cfg.DebugLog {
+		log.SetOutput(io.Discard)
+	} else {
+		log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	}
+	if err != nil {
+		log.Printf("monitor helper: read configuration: %v", err)
+		return fmt.Errorf("read monitoring configuration: %w", err)
+	}
+	log.Printf("monitor helper: starting window for %s (%s)", cfg.Host, cfg.Title)
+	parentClosed := make(chan struct{})
+	go func() {
+		var buf [256]byte
+		for {
+			if _, err := os.Stdin.Read(buf[:]); err != nil {
+				close(parentClosed)
+				return
+			}
+		}
+	}()
+	return runWithParent(cfg, parentClosed)
+}
+
+func Run(cfg WindowConfig) error {
+	return runWithParent(cfg, nil)
+}
+
+func runWithParent(cfg WindowConfig, parentClosed <-chan struct{}) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := newMonitorApp(ctx, cancel, cfg)
+	// Gio requires app.Main to own the main goroutine while the window event loop runs in
+	// another goroutine. Without app.Main the macOS NSApplication never finishes launching and
+	// the window stays invisible even though the process and its SSH connections are alive.
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.Printf("monitor window panic: %v\n%s", recovered, debug.Stack())
+				cancel()
+				m.shutdown()
+				os.Exit(2)
+			}
+		}()
+		err := m.runWindow()
+		log.Printf("monitor window: event loop returned, err=%v", err)
+		cancel()
+		m.shutdown()
+		os.Exit(0)
+	}()
+	if parentClosed != nil {
+		go func() {
+			<-parentClosed
+			log.Printf("monitor helper: parent application closed, shutting down")
+			cancel()
+			m.shutdown()
+			os.Exit(0)
+		}()
+	}
+	app.Main()
+	return nil
+}
+
+func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowConfig) *monitorApp {
+	theme := material.NewTheme()
+	theme.Palette = material.Palette{
+		Bg:         colorBg,
+		Fg:         colorFg,
+		ContrastBg: color.NRGBA{R: 63, G: 63, B: 70, A: 255},
+		ContrastFg: colorFg,
+	}
+	theme.TextSize = 13
+	m := &monitorApp{
+		cfg:               cfg,
+		ctx:               ctx,
+		cancel:            cancel,
+		theme:             theme,
+		thresholds:        loadThresholds(cfg.AppDir),
+		chartMinutes:      5,
+		coreProcessesCore: -1,
+		status:            "Подключение…",
+		serviceLines:      100,
+		serviceFormat:     "short-iso",
+		serviceLogLines:   logBuffer{limit: LogBufferLimit},
+		serviceLogList:    layout.List{Axis: layout.Vertical, ScrollToEnd: true},
+		serviceLogEditor:  newLogEditor(),
+		overviewList:      layout.List{Axis: layout.Vertical},
+		detailsList:       layout.List{Axis: layout.Vertical},
+		servicesList:      layout.List{Axis: layout.Vertical},
+		toolsList:         layout.List{Axis: layout.Vertical},
+		thresholdsList:    layout.List{Axis: layout.Vertical},
+		toolOutput:        logBuffer{limit: LogBufferLimit},
+		toolList:          layout.List{Axis: layout.Vertical, ScrollToEnd: true},
+		thresholdEditors:  make(map[string]*widget.Editor),
+	}
+	for i := range serviceLineOptions {
+		_ = i
+	}
+	for i := range serviceFormatOptions {
+		_ = i
+	}
+	for _, key := range []string{"cpuWarn", "cpuCrit", "ioWaitWarn", "ioWaitCrit", "ramWarn", "ramCrit", "swapWarn", "swapCrit", "diskWarn", "diskCrit", "diskAwaitWarn", "diskAwaitCrit", "loadWarn", "loadCrit"} {
+		editor := &widget.Editor{SingleLine: true}
+		m.thresholdEditors[key] = editor
+	}
+	m.syncThresholdEditors()
+	m.serviceFilter.SingleLine = true
+	m.tcpdumpIface.SingleLine = true
+	m.tcpdumpFilter.SingleLine = true
+	m.tcpdumpPackets.SingleLine = true
+	m.tailPath.SingleLine = true
+	m.tailPath.SetText("/var/log/syslog")
+	m.grepPath.SingleLine = true
+	m.grepPattern.SingleLine = true
+	m.chartRangeEditor.SingleLine = true
+	m.chartRangeEditor.SetText("5")
+	m.toolLines.SingleLine = true
+	m.grepPath.SetText("/var/log/syslog")
+	m.tcpdumpPackets.SetText("100")
+	m.toolLines.SetText("300")
+	m.tailFollow.Value = true
+	m.grepFixed.Value = true
+	return m
+}
+
+func (m *monitorApp) runWindow() error {
+	window := &app.Window{}
+	m.window = window
+	window.Option(app.Title("Elka Monitoring — " + m.cfg.Title))
+	window.Option(app.Size(unit.Dp(1280), unit.Dp(860)))
+	window.Option(app.MinSize(unit.Dp(980), unit.Dp(640)))
+
+	go m.startCollector()
+	go m.loadServices()
+
+	ops := new(op.Ops)
+	for {
+		switch e := window.Event().(type) {
+		case app.DestroyEvent:
+			log.Printf("monitor window: destroy event err=%v", e.Err)
+			return e.Err
+		case app.FrameEvent:
+			gtx := app.NewContext(ops, e)
+			var layoutPanic any
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						layoutPanic = recovered
+						m.resetLists()
+						log.Printf("monitor layout panic: %v\n%s", recovered, debug.Stack())
+					}
+				}()
+				m.layout(gtx)
+			}()
+			if layoutPanic == nil {
+				e.Frame(ops)
+				continue
+			}
+			// The failed frame may have left Gio's internal op stack unbalanced (Reset does not
+			// clear its multi-op flag), so never reuse that buffer. Switch future frames to a fresh
+			// buffer and render the fallback into another new one.
+			ops = new(op.Ops)
+			fresh := new(op.Ops)
+			fallbackGtx := app.NewContext(fresh, e)
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						log.Printf("monitor fallback layout panic: %v", recovered)
+					}
+				}()
+				m.drawFatalError(fallbackGtx, fmt.Sprintf("Ошибка отрисовки мониторинга: %v", layoutPanic))
+			}()
+			e.Frame(fresh)
+		}
+	}
+}
+
+func (m *monitorApp) drawFatalError(gtx layout.Context, message string) {
+	paint.FillShape(gtx.Ops, colorBg, clip.Rect{Max: gtx.Constraints.Max}.Op())
+	layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Мониторинг не смог отрисовать данные", 16, colorFg)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				label := material.Label(m.theme, 12, message)
+				label.Color = colorCrit
+				label.MaxLines = 6
+				return label.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Для подробностей включите диагностический лог мониторинга в настройках приложения.", 11, colorMuted)
+			}),
+		)
+	})
+}
+
+func (m *monitorApp) shutdown() {
+	m.cancel()
+	m.mu.Lock()
+	cancel := m.serviceLogCancel
+	m.serviceLogCancel = nil
+	m.serviceLogRunning = false
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.mu.Lock()
+	toolCancel := m.toolCancel
+	m.toolCancel = nil
+	m.toolRunning = false
+	m.mu.Unlock()
+	if toolCancel != nil {
+		toolCancel()
+	}
+	m.cmdMu.Lock()
+	if m.cmdClient != nil {
+		_ = m.cmdClient.Close()
+		m.cmdClient = nil
+	}
+	for i := len(m.cmdJumps) - 1; i >= 0; i-- {
+		_ = m.cmdJumps[i].Close()
+	}
+	m.cmdJumps = nil
+	m.cmdMu.Unlock()
+}
+
+// resetLists discards the unfinished state a Gio layout.List keeps when a child panics. Without
+// this the next frame fails with "unfinished child" forever.
+func (m *monitorApp) resetLists() {
+	m.overviewList = layout.List{Axis: layout.Vertical}
+	m.detailsList = layout.List{Axis: layout.Vertical}
+	m.servicesList = layout.List{Axis: layout.Vertical}
+	m.toolsList = layout.List{Axis: layout.Vertical}
+	m.thresholdsList = layout.List{Axis: layout.Vertical}
+	m.serviceLogList = layout.List{Axis: layout.Vertical, ScrollToEnd: true}
+	m.toolList = layout.List{Axis: layout.Vertical, ScrollToEnd: true}
+}
+
+func (m *monitorApp) invalidate() {
+	if m.window != nil {
+		m.window.Invalidate()
+	}
+}
+
+func (m *monitorApp) throttledInvalidate() {
+	m.invalidMu.Lock()
+	now := time.Now()
+	if now.Sub(m.lastInvalidate) < 100*time.Millisecond {
+		m.invalidMu.Unlock()
+		return
+	}
+	m.lastInvalidate = now
+	m.invalidMu.Unlock()
+	m.invalidate()
+}
+
+func (m *monitorApp) startCollector() {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("collector panic: %v\n%s", recovered, debug.Stack())
+			m.mu.Lock()
+			m.status = "Ошибка мониторинга"
+			m.lastError = fmt.Sprintf("ошибка сбора метрик: %v", recovered)
+			m.mu.Unlock()
+			m.invalidate()
+		}
+	}()
+	log.Printf("collector: connecting to %s:%s as %q (jumps: %d)", m.cfg.Connection.Host, fmt.Sprintf("%d", m.cfg.Connection.Port), m.cfg.Connection.Username, len(m.cfg.Connection.JumpHosts))
+	err := connectCollector(m.ctx, &m.cfg.Connection, func() {
+		log.Printf("collector: SSH connected, waiting for first metrics sample")
+		m.mu.Lock()
+		m.status = "Загрузка метрик…"
+		m.mu.Unlock()
+		m.invalidate()
+	}, func(sample Sample) {
+		m.mu.Lock()
+		m.current = sample
+		m.hasCurrent = true
+		m.history = append(m.history, sample)
+		if len(m.history) > SampleBufferLimit {
+			trimmed := make([]Sample, SampleBufferLimit)
+			copy(trimmed, m.history[len(m.history)-SampleBufferLimit:])
+			m.history = trimmed
+		}
+		m.connected = true
+		m.status = "Подключено"
+		m.lastError = ""
+		m.mu.Unlock()
+		m.invalidate()
+	})
+	if err != nil && m.ctx.Err() == nil {
+		log.Printf("collector: stopped with error: %v", err)
+		m.mu.Lock()
+		m.connected = false
+		m.status = "Нет соединения"
+		m.lastError = err.Error()
+		m.mu.Unlock()
+		m.invalidate()
+	}
+}
+
+func (m *monitorApp) commandClient(ctx context.Context) (*xssh.Client, error) {
+	m.cmdMu.Lock()
+	defer m.cmdMu.Unlock()
+	if m.cmdClient != nil {
+		return m.cmdClient, nil
+	}
+	client, jumps, err := ssh.DialMonitorClient(&m.cfg.Connection)
+	if err != nil {
+		return nil, err
+	}
+	m.cmdClient = client
+	m.cmdJumps = jumps
+	go func() {
+		<-ctx.Done()
+		m.cmdMu.Lock()
+		if m.cmdClient == client {
+			_ = client.Close()
+			m.cmdClient = nil
+			for index := len(m.cmdJumps) - 1; index >= 0; index-- {
+				_ = m.cmdJumps[index].Close()
+			}
+			m.cmdJumps = nil
+		}
+		m.cmdMu.Unlock()
+	}()
+	return client, nil
+}
+
+func (m *monitorApp) closeCommandClient() {
+	m.cmdMu.Lock()
+	if m.cmdClient != nil {
+		_ = m.cmdClient.Close()
+		m.cmdClient = nil
+	}
+	for i := len(m.cmdJumps) - 1; i >= 0; i-- {
+		_ = m.cmdJumps[i].Close()
+	}
+	m.cmdJumps = nil
+	m.cmdMu.Unlock()
+}
+
+func (m *monitorApp) layout(gtx layout.Context) {
+	paint.FillShape(gtx.Ops, colorBg, clip.Rect{Max: gtx.Constraints.Max}.Op())
+	layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(m.layoutToolbar),
+		layout.Rigid(m.layoutTabs),
+		layout.Flexed(1, m.layoutContent),
+	)
+}
+
+func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
+	if m.snapshotClick.Clicked(gtx) {
+		m.takeSnapshot()
+	}
+	return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, "Elka Monitoring — "+m.cfg.Title, 18, colorFg)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						m.mu.RLock()
+						status := m.status
+						errText := m.lastError
+						m.mu.RUnlock()
+						text := fmt.Sprintf("Хост: %s · %s", m.cfg.Host, status)
+						if errText != "" {
+							text += " · " + errText
+						}
+						return m.label(gtx, text, 12, colorMuted)
+					}),
+				)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				btn := material.Button(m.theme, &m.snapshotClick, "Снапшот")
+				btn.Background = colorAccent
+				btn.Color = colorBg
+				return btn.Layout(gtx)
+			}),
+		)
+	})
+}
+
+func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
+	m.mu.RLock()
+	snapshotStatus := m.snapshotStatus
+	m.mu.RUnlock()
+	return layout.Inset{Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		children := make([]layout.FlexChild, 0, len(tabTitles)+1)
+		for index, title := range tabTitles {
+			index := index
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if m.tabClicks[index].Clicked(gtx) {
+					m.activeTab = index
+				}
+				active := m.activeTab == index
+				background := colorCard
+				if active {
+					background = colorAccent
+				}
+				textColor := colorFg
+				if active {
+					textColor = colorBg
+				}
+				return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return material.Clickable(gtx, &m.tabClicks[index], func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.Stack{Alignment: layout.Center}.Layout(gtx,
+								layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+									rect := image.Rectangle{Max: gtx.Constraints.Min}
+									paint.FillShape(gtx.Ops, background, clip.UniformRRect(rect, gtx.Dp(unit.Dp(6))).Op(gtx.Ops))
+									return layout.Dimensions{Size: gtx.Constraints.Min}
+								}),
+								layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+									return m.label(gtx, title, 12, textColor)
+								}),
+							)
+						})
+					})
+				})
+			}))
+		}
+		if snapshotStatus != "" {
+			children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				label := material.Label(m.theme, 11, snapshotStatus)
+				label.Color = colorMuted
+				label.MaxLines = 1
+				return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, label.Layout)
+			}))
+		}
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+	})
+}
+
+func (m *monitorApp) layoutContent(gtx layout.Context) layout.Dimensions {
+	switch m.activeTab {
+	case tabOverview:
+		return m.layoutOverview(gtx)
+	case tabDetails:
+		return m.layoutDetails(gtx)
+	case tabServices:
+		return m.layoutServices(gtx)
+	case tabTools:
+		return m.layoutTools(gtx)
+	case tabThresholds:
+		return m.layoutThresholds(gtx)
+	default:
+		return layout.Dimensions{Size: gtx.Constraints.Max}
+	}
+}
+
+func (m *monitorApp) label(gtx layout.Context, text string, size unit.Sp, color color.NRGBA) layout.Dimensions {
+	label := material.Label(m.theme, size, text)
+	label.Color = color
+	label.Font = font.Font{Typeface: m.theme.Face}
+	return label.Layout(gtx)
+}
+
+func (m *monitorApp) editor(gtx layout.Context, editor *widget.Editor, hint string) layout.Dimensions {
+	if gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.X < 1<<30 {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	}
+	style := material.Editor(m.theme, editor, hint)
+	style.Color = colorFg
+	style.HintColor = colorMuted
+	style.TextSize = 12
+	style.SelectionColor = colorAccent
+	// Give the editor a visible field background.
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			rect := image.Rectangle{Max: gtx.Constraints.Min}
+			paint.FillShape(gtx.Ops, colorInput, clip.UniformRRect(rect, gtx.Dp(unit.Dp(5))).Op(gtx.Ops))
+			return layout.Dimensions{Size: gtx.Constraints.Min}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(unit.Dp(6)).Layout(gtx, style.Layout)
+		}),
+	)
+}
+
+func (m *monitorApp) card(gtx layout.Context, child layout.Widget) layout.Dimensions {
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			rect := image.Rectangle{Max: gtx.Constraints.Min}
+			paint.FillShape(gtx.Ops, colorCard, clip.UniformRRect(rect, gtx.Dp(unit.Dp(8))).Op(gtx.Ops))
+			return layout.Dimensions{Size: gtx.Constraints.Min}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			// The card fills the width it was given even when its content is a short list, so two
+			// cards in a dashboard row have the same outer frame instead of shrinking to the text.
+			if gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.X < 1<<30 {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			}
+			return layout.UniformInset(unit.Dp(10)).Layout(gtx, child)
+		}),
+	)
+}
+
+func (m *monitorApp) takeSnapshot() {
+	m.mu.RLock()
+	snapshot := Snapshot{
+		GeneratedAt:    time.Now().Format(time.RFC3339),
+		Host:           m.cfg.Host,
+		Title:          m.cfg.Title,
+		SampleCount:    len(m.history),
+		BufferLimit:    SampleBufferLimit,
+		LogBufferLimit: LogBufferLimit,
+		Thresholds:     m.thresholds,
+		ServiceLogs:    m.serviceLogLines.Tail(MaxSnapshotToolLines),
+		ToolOutput:     m.toolOutput.Tail(MaxSnapshotToolLines),
+	}
+	if m.hasCurrent {
+		current := m.current
+		snapshot.Current = &current
+		snapshot.PerCore = append([]CoreSample(nil), current.PerCore...)
+		snapshot.Disks = append([]DiskSample(nil), current.Disks...)
+		snapshot.Interfaces = append([]InterfaceSample(nil), current.Interfaces...)
+	}
+	snapshot.History = make([]Sample, len(m.history))
+	copy(snapshot.History, m.history)
+	m.mu.RUnlock()
+
+	m.mu.Lock()
+	m.snapshotStatus = "Выбор папки для снапшота…"
+	m.mu.Unlock()
+	m.invalidate()
+	go func() {
+		directory, err := chooseSnapshotDirectory()
+		if err != nil {
+			m.mu.Lock()
+			m.snapshotStatus = "Ошибка выбора папки: " + err.Error()
+			m.mu.Unlock()
+			m.invalidate()
+			return
+		}
+		if directory == "" {
+			m.mu.Lock()
+			m.snapshotStatus = "Сохранение снапшота отменено"
+			m.mu.Unlock()
+			m.invalidate()
+			return
+		}
+		files, err := WriteSnapshot(directory, m.cfg.Host, snapshot)
+		m.mu.Lock()
+		if err != nil {
+			m.snapshotStatus = "Ошибка снапшота: " + err.Error()
+		} else {
+			m.snapshotStatus = "Сохранено в " + directory + ": " + files.JSON + " · " + files.Text + " · " + files.HTML
+		}
+		m.mu.Unlock()
+		m.invalidate()
+	}()
+}
+
+func (m *monitorApp) syncThresholdEditors() {
+	set := func(key string, value float64) {
+		if editor, ok := m.thresholdEditors[key]; ok {
+			editor.SetText(fmt.Sprintf("%.2f", value))
+		}
+	}
+	t := m.thresholds
+	set("cpuWarn", t.CPUWarn)
+	set("cpuCrit", t.CPUCrit)
+	set("ioWaitWarn", t.IOWaitWarn)
+	set("ioWaitCrit", t.IOWaitCrit)
+	set("ramWarn", t.RAMWarn)
+	set("ramCrit", t.RAMCrit)
+	set("swapWarn", t.SwapWarn)
+	set("swapCrit", t.SwapCrit)
+	set("diskWarn", t.DiskWarn)
+	set("diskCrit", t.DiskCrit)
+	set("diskAwaitWarn", t.DiskAwaitWarn)
+	set("diskAwaitCrit", t.DiskAwaitCrit)
+	set("loadWarn", t.LoadPerCoreWarn)
+	set("loadCrit", t.LoadPerCoreCrit)
+}
+
+func (m *monitorApp) historyCopy() []Sample {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Sample, len(m.history))
+	copy(out, m.history)
+	return out
+}
+
+func (m *monitorApp) formatStatus() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	text := m.status
+	if m.hasCurrent {
+		text += fmt.Sprintf(" · выборок: %d/%d", len(m.history), SampleBufferLimit)
+	}
+	return text
+}
+
+func (m *monitorApp) statusLine() string {
+	return strings.TrimSpace(m.snapshotStatus)
+}

@@ -42,6 +42,7 @@ type AppSettings struct {
 	ShowSidebarToggle        bool           `json:"showSidebarToggle"`
 	ServerMetrics            bool           `json:"serverMetrics"`
 	InputBroadcastProtection bool           `json:"inputBroadcastProtection"`
+	MonitorDebugLog          bool           `json:"monitorDebugLog"`
 	HostViewMode             string         `json:"hostViewMode"`
 	GroupViewMode            string         `json:"groupViewMode"`
 	AppBackgroundColor       string         `json:"appBackgroundColor,omitempty"`

@@ -265,10 +265,15 @@ func isAuthenticationFailure(err error) bool {
 }
 
 func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error) {
+	return connectSSHWithTimeout(config, timeout)
+}
+
+func connectSSHWithTimeout(config *SSHConnectionConfig, limit time.Duration) (*ssh.Client, []*ssh.Client, error) {
 	clientConfig, err := newClientConfig(config.Username, config.Password, config.PrivateKey, config.PrivateKeyPassphrase)
 	if err != nil {
 		return nil, nil, apperror.DecryptionFailed(err)
 	}
+	clientConfig.Timeout = limit
 	targetAddress := net.JoinHostPort(config.Host, strconv.Itoa(config.Port))
 	hops := config.JumpHosts
 	if len(hops) == 0 && config.JumpHost != nil {
@@ -295,6 +300,7 @@ func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error)
 			closeJumpClients(jumpClients)
 			return nil, nil, fmt.Errorf("jump host %s at step %d: %w", jumpAddress, index+1, configErr)
 		}
+		jumpConfig.Timeout = limit
 		if routeClient == nil {
 			routeClient, err = ssh.Dial("tcp", jumpAddress, jumpConfig)
 			if err != nil {
@@ -305,12 +311,12 @@ func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error)
 			continue
 		}
 
-		connection, dialErr := dialThroughTunnel(routeClient, jumpAddress, timeout)
+		connection, dialErr := dialThroughTunnel(routeClient, jumpAddress, limit)
 		if dialErr != nil {
 			closeJumpClients(jumpClients)
 			return nil, nil, fmt.Errorf("tunnel to jump host %s: %w", jumpAddress, dialErr)
 		}
-		client, handshakeErr := handshakeThroughTunnel(connection, jumpAddress, jumpConfig, timeout)
+		client, handshakeErr := handshakeThroughTunnel(connection, jumpAddress, jumpConfig, limit)
 		if handshakeErr != nil {
 			closeJumpClients(jumpClients)
 			return nil, nil, fmt.Errorf("authenticate to jump host %s: %w", jumpAddress, handshakeErr)
@@ -319,12 +325,12 @@ func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error)
 		jumpClients = append(jumpClients, routeClient)
 	}
 
-	connection, err := dialThroughTunnel(routeClient, targetAddress, timeout)
+	connection, err := dialThroughTunnel(routeClient, targetAddress, limit)
 	if err != nil {
 		closeJumpClients(jumpClients)
 		return nil, nil, fmt.Errorf("tunnel to target %s: %w", targetAddress, err)
 	}
-	targetClient, handshakeErr := handshakeThroughTunnel(connection, targetAddress, clientConfig, timeout)
+	targetClient, handshakeErr := handshakeThroughTunnel(connection, targetAddress, clientConfig, limit)
 	if handshakeErr != nil {
 		closeJumpClients(jumpClients)
 		if isAuthenticationFailure(handshakeErr) {

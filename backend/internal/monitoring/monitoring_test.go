@@ -1,0 +1,463 @@
+package monitoring
+
+import (
+	"context"
+	"image"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gioui.org/io/input"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/text"
+	"gioui.org/unit"
+	"gioui.org/widget"
+)
+
+func TestSampleFromRawComputesRatesAndThresholdData(t *testing.T) {
+	firstLines := []string{
+		"cpu 1000 150 0",
+		"core cpu0 500 75 0",
+		"core cpu1 500 75 0",
+		"load 1.50 1.20 0.80 3/120 1234",
+		"uptime 1000",
+		"memtotal 2048",
+		"memavail 1024",
+		"swaptotal 512",
+		"swapfree 256",
+		"net eth0 1000 500 0 0 0 0",
+		"disk 40 100000 40000 /",
+		"inode 12 1200 10000 /",
+		"diskio sda 100 1000 100 50 500 50 100",
+		"diskio sdb 10 0 0 0 0 0 0",
+		"openfiles 12000",
+		"tcpconns 40",
+		"user gatinam pts/0 2026-12-25 06:12 (203.0.113.5)",
+		"user root tty1 2026-12-25 05:00",
+	}
+	secondLines := []string{
+		"cpu 1100 170 0",
+		"core cpu0 550 85 0",
+		"core cpu1 550 85 0",
+		"load 2.00 1.40 0.90 4/125 1235",
+		"uptime 1001",
+		"memtotal 2048",
+		"memavail 512",
+		"swaptotal 512",
+		"swapfree 128",
+		"net eth0 3000 1500 2 1 1 2",
+		"disk 45 100000 45000 /",
+		"inode 15 1500 10000 /",
+		"diskio sda 110 1100 120 60 600 70 250",
+		"diskio sdb 20 0 100 0 0 0 300",
+		"openfiles 12345",
+		"tcpconns 42",
+		"user gatinam pts/1 2026-12-25 06:40 (203.0.113.5)",
+		"user deploy pts/2 2026-12-25 06:45 (10.0.0.7)",
+	}
+	prev := parseRawSample(firstLines)
+	cur := parseRawSample(secondLines)
+	if _, ok := sampleFromRaw(prev, prev, false); ok {
+		t.Fatal("first sample has no previous counters and should not produce rates")
+	}
+	sample, ok := sampleFromRaw(cur, prev, true)
+	if !ok {
+		t.Fatal("expected a sample")
+	}
+	if sample.Cores != 2 {
+		t.Fatalf("expected 2 cores, got %d", sample.Cores)
+	}
+	if sample.CPU < 19 || sample.CPU > 21 {
+		t.Fatalf("expected ~20%% CPU, got %v", sample.CPU)
+	}
+	if sample.Memory != 75 {
+		t.Fatalf("expected 75%% memory, got %v", sample.Memory)
+	}
+	if sample.Swap != 75 {
+		t.Fatalf("expected 75%% swap, got %v", sample.Swap)
+	}
+	if sample.Disk != 45 {
+		t.Fatalf("expected 45%% disk, got %v", sample.Disk)
+	}
+	if sample.NetworkIn != 2000 || sample.NetworkOut != 1000 {
+		t.Fatalf("expected network rates 2000/1000, got %v/%v", sample.NetworkIn, sample.NetworkOut)
+	}
+	if len(sample.Interfaces) != 1 || sample.Interfaces[0].Name != "eth0" || sample.Interfaces[0].Rx != 2000 {
+		t.Fatalf("unexpected interfaces: %+v", sample.Interfaces)
+	}
+	if sample.NetworkErrors != 3 || sample.NetworkDrops != 3 || sample.Interfaces[0].Errors != 3 || sample.Interfaces[0].Drops != 3 {
+		t.Fatalf("unexpected network errors/drops: sample=%v/%v iface=%+v", sample.NetworkErrors, sample.NetworkDrops, sample.Interfaces[0])
+	}
+	if sample.OpenFiles != 12345 || sample.TCPConnections != 42 {
+		t.Fatalf("unexpected file/tcp counters: %v / %v", sample.OpenFiles, sample.TCPConnections)
+	}
+	if len(sample.Users) != 2 {
+		t.Fatalf("expected 2 logged in users, got %+v", sample.Users)
+	}
+	if sample.Users[0].Name != "gatinam" || sample.Users[0].TTY != "pts/1" || sample.Users[0].From != "203.0.113.5" || sample.Users[0].LoginAt != "2026-12-25 06:40" {
+		t.Fatalf("unexpected remote user: %+v", sample.Users[0])
+	}
+	if sample.Users[1].Name != "deploy" || sample.Users[1].From != "10.0.0.7" {
+		t.Fatalf("unexpected second user: %+v", sample.Users[1])
+	}
+	if len(sample.PerCore) != 2 || sample.PerCore[0].CPU < 19 || sample.PerCore[0].CPU > 21 {
+		t.Fatalf("unexpected per-core values: %+v", sample.PerCore)
+	}
+	if len(sample.Inodes) != 1 || sample.Inodes[0].Mount != "/" || sample.Inodes[0].Percent != 15 || sample.Inodes[0].Used != 1500 || sample.Inodes[0].Total != 10000 {
+		t.Fatalf("unexpected inode values: %+v", sample.Inodes)
+	}
+	if len(sample.DiskIO) != 2 {
+		t.Fatalf("expected 2 disk io devices, got %+v", sample.DiskIO)
+	}
+	if sample.DiskIO[0].Device != "sdb" || sample.DiskIO[1].Device != "sda" {
+		t.Fatalf("devices must be sorted by utilization: %+v", sample.DiskIO)
+	}
+	if sample.DiskIO[1].ReadIOPS != 10 || sample.DiskIO[1].WriteIOPS != 10 || sample.DiskIO[1].AwaitMs != 2 || sample.DiskIO[1].Util != 15 {
+		t.Fatalf("unexpected sda io rates: %+v", sample.DiskIO[1])
+	}
+	if sample.DiskIO[1].ReadBytesPerSec != 51200 || sample.DiskIO[1].WriteBytesPerSec != 51200 {
+		t.Fatalf("unexpected sda throughput: %+v", sample.DiskIO[1])
+	}
+	if sample.DiskAwaitMax != 10 || sample.DiskAwaitAvg != 6 || sample.DiskUtil != 30 {
+		t.Fatalf("unexpected aggregate io: max=%v avg=%v util=%v", sample.DiskAwaitMax, sample.DiskAwaitAvg, sample.DiskUtil)
+	}
+	if sample.DiskReadIOPS != 20 || sample.DiskWriteIOPS != 10 || sample.DiskReadBps != 51200 || sample.DiskWriteBps != 51200 {
+		t.Fatalf("unexpected total disk io: %+v", sample)
+	}
+}
+
+func TestMonitorCollectorCommandCoversCommonMetrics(t *testing.T) {
+	for _, needle := range []string{"/proc/diskstats", "/proc/sys/fs/file-nr", "/proc/net/sockstat", "diskio", "openfiles", "tcpconns", "df -P -i", "who 2>/dev/null", `print "user"`} {
+		if !strings.Contains(monitorCollectorCommand, needle) {
+			t.Fatalf("collector command must include %q", needle)
+		}
+	}
+}
+
+func TestParseCoreProcessesFiltersSelectedCore(t *testing.T) {
+	output := "  101   2  5.0  1.5  nginx: worker\n  202   3  9.0  2.0  postgres\n  303   2  1.0  0.5  bash\n"
+	processes := parseCoreProcesses(output, 2)
+	if len(processes) != 2 {
+		t.Fatalf("expected 2 processes on core 2, got %+v", processes)
+	}
+	if processes[0].PID != 101 || processes[0].CPU != 5.0 || processes[0].Name != "nginx: worker" {
+		t.Fatalf("unexpected first process: %+v", processes[0])
+	}
+	if processes[1].PID != 303 {
+		t.Fatalf("unexpected second process: %+v", processes[1])
+	}
+}
+
+func TestBuildToolCommandQuotesUserInput(t *testing.T) {
+	command, err := buildToolCommand(ToolRequest{
+		Tool:        "grep",
+		Path:        "/var/log/app.log",
+		Pattern:     "it's error",
+		Lines:       50,
+		FixedString: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(command, `'it'\''s error'`) {
+		t.Fatalf("pattern must be single-quoted safely: %s", command)
+	}
+	if strings.Contains(command, "rm -rf") {
+		t.Fatal("unexpected command injection")
+	}
+
+	if _, err := buildToolCommand(ToolRequest{Tool: "grep", Path: "relative.log", Pattern: "x"}); err == nil {
+		t.Fatal("relative path must be rejected")
+	}
+	if _, err := buildToolCommand(ToolRequest{Tool: "tcpdump", Interface: "eth0; reboot"}); err == nil {
+		t.Fatal("invalid interface must be rejected")
+	}
+}
+
+func TestServiceLogsCommandValidatesServiceAndFormat(t *testing.T) {
+	command, err := serviceLogsCommand("nginx.service", "json", 1000, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(command, `sudo -n journalctl -u 'nginx.service'`) || !strings.Contains(command, "-f") || !strings.Contains(command, "-o 'json'") {
+		t.Fatalf("unexpected command: %s", command)
+	}
+	if _, err := serviceLogsCommand("nginx.service; rm -rf /", "short", 100, false); err == nil {
+		t.Fatal("invalid unit must be rejected")
+	}
+	command, _ = serviceLogsCommand("nginx.service", "bogus", 0, false)
+	if !strings.Contains(command, "-o 'short-iso'") || !strings.Contains(command, "-n 100") {
+		t.Fatalf("bad format/lines must fall back safely: %s", command)
+	}
+}
+
+func TestSnapshotWritesJSONTextHTML(t *testing.T) {
+	dir := t.TempDir()
+	history := make([]Sample, 0, 10)
+	for i := 0; i < 10; i++ {
+		history = append(history, Sample{
+			Timestamp: int64(i), CPU: float64(10 + i*5), IOWait: 2, Load1: 1.2, Load5: 1.1, Load15: 1.0,
+			Memory: 55, Swap: 10, Disk: 40, NetworkIn: 1000, NetworkOut: 500, Cores: 4, Uptime: 3600,
+		})
+	}
+	current := history[len(history)-1]
+	current.NetworkErrors = 1.5
+	current.NetworkDrops = 0.5
+	current.TCPConnections = 42
+	current.OpenFiles = 12345
+	current.DiskAwaitMax = 12.5
+	current.DiskAwaitAvg = 4.5
+	current.DiskReadBps = 2048
+	current.DiskWriteBps = 1024
+	current.DiskReadIOPS = 10
+	current.DiskWriteIOPS = 5
+	current.Inodes = []InodeSample{{Mount: "/", Used: 1500, Total: 10000, Percent: 15}}
+	current.DiskIO = []DiskIOMetric{{Device: "sda", ReadIOPS: 10, WriteIOPS: 5, AwaitMs: 12.5, ReadAwaitMs: 15, WriteAwaitMs: 8, Util: 42, ReadBytesPerSec: 2048, WriteBytesPerSec: 1024}}
+	current.Interfaces = []InterfaceSample{{Name: "eth0", Rx: 1000, Tx: 500, Errors: 2, Drops: 1}}
+	current.Users = []LoggedUser{{Name: "gatinam", TTY: "pts/0", LoginAt: "2026-12-25 06:12", From: "203.0.113.5"}, {Name: "root", TTY: "tty1", LoginAt: "2026-12-25 05:00"}}
+	snapshot := Snapshot{
+		GeneratedAt:    "2026-12-25T12:00:00Z",
+		Host:           "prod.example.com",
+		Title:          "prod",
+		SampleCount:    len(history),
+		BufferLimit:    SampleBufferLimit,
+		LogBufferLimit: LogBufferLimit,
+		Thresholds:     DefaultThresholds(),
+		Current:        &current,
+		History:        history,
+		PerCore:        []CoreSample{{Name: "cpu0", CPU: 55, IOWait: 2}},
+		Disks:          []DiskSample{{Mount: "/", UsedBytes: 40, TotalBytes: 100, Percent: 40}},
+		Interfaces:     current.Interfaces,
+		ServiceLogs:    []string{"line one", "line <two>"},
+	}
+	files, err := WriteSnapshot(dir, "prod.example.com", snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{files.JSON, files.Text, files.HTML} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if len(data) == 0 {
+			t.Fatalf("%s is empty", name)
+		}
+	}
+	if filepath.Dir(files.JSON) != dir {
+		t.Fatalf("snapshot must be saved directly in the chosen directory: got %s", filepath.Dir(files.JSON))
+	}
+	html, _ := os.ReadFile(files.HTML)
+	if !strings.Contains(string(html), "<svg") {
+		t.Fatal("HTML snapshot must contain SVG charts")
+	}
+	if !strings.Contains(string(html), "line &lt;two&gt;") {
+		t.Fatal("HTML snapshot must escape log content")
+	}
+	for _, needle := range []string{"Disk await", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5"} {
+		if !strings.Contains(string(html), needle) {
+			t.Fatalf("HTML snapshot is missing %q", needle)
+		}
+	}
+	text, _ := os.ReadFile(files.Text)
+	for _, needle := range []string{"CPU:", "Thresholds", "Disk await", "TCP connections: 42", "Disk iostat", "sda: await 12.5 ms", "Inode usage", "errors 2.0/s, drops 1.0/s", "Active users", "gatinam pts/0 since 2026-12-25 06:12 from 203.0.113.5"} {
+		if !strings.Contains(string(text), needle) {
+			t.Fatalf("text report is missing %q:\n%s", needle, text)
+		}
+	}
+}
+
+func TestThresholdNormalization(t *testing.T) {
+	thresholds := Thresholds{CPUWarn: 95, CPUCrit: 80}.normalized()
+	if thresholds.CPUWarn != 95 || thresholds.CPUCrit != 96 {
+		t.Fatalf("critical threshold must exceed warning: %+v", thresholds)
+	}
+}
+
+func TestAllMonitorPagesLayout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	now := time.Now()
+	for i := 0; i < 20; i++ {
+		m.history = append(m.history, Sample{Timestamp: now.UnixMilli(), CPU: 20 + float64(i), Memory: 55, Disk: 40, Cores: 4, Load1: 1.2})
+	}
+	m.current = m.history[len(m.history)-1]
+	m.hasCurrent = true
+	m.services = []ServiceUnit{{Unit: "nginx.service", Active: "active", Sub: "running", Description: "nginx"}}
+	m.serviceClicks = make([]widget.Clickable, 1)
+	m.serviceLogLines.SetLines([]string{"line 1", "line 2"})
+	m.toolOutput.SetLines([]string{"tool output"})
+	var ops op.Ops
+	router := new(input.Router)
+	gtx := layout.Context{
+		Ops:         &ops,
+		Now:         now,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(1280, 860)),
+		Source:      router.Source(),
+	}
+	for tab := 0; tab < 5; tab++ {
+		m.activeTab = tab
+		func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.Fatalf("tab %d panicked: %v", tab, recovered)
+				}
+			}()
+			m.layout(gtx)
+		}()
+	}
+}
+
+func TestFilterHistoryRangeKeepsSelectedMinutes(t *testing.T) {
+	now := time.Now().UnixMilli()
+	history := make([]Sample, 0, 300)
+	for i := 0; i < 300; i++ {
+		history = append(history, Sample{Timestamp: now - int64(299-i)*1000})
+	}
+	oneMinute := filterHistoryRange(history, 1)
+	if len(oneMinute) < 59 || len(oneMinute) > 61 {
+		t.Fatalf("expected about 60 samples for 1 minute, got %d", len(oneMinute))
+	}
+	fiveMinutes := filterHistoryRange(history, 5)
+	if len(fiveMinutes) != 300 {
+		t.Fatalf("five minutes must cover the whole 300-sample history, got %d", len(fiveMinutes))
+	}
+}
+
+func TestBuildChartWindowUsesRequestedRangeEvenWithLittleData(t *testing.T) {
+	end := time.Now().UnixMilli()
+	history := []Sample{
+		{Timestamp: end - 10_000, CPU: 10},
+		{Timestamp: end - 5_000, CPU: 20},
+	}
+	visible, window := buildChartWindow(history, 5, end)
+	if window.endMs != end || window.startMs != end-5*60*1000 {
+		t.Fatalf("unexpected window: %+v (end %d)", window, end)
+	}
+	if len(visible) != 2 {
+		t.Fatalf("expected both recent points in a five-minute window, got %d", len(visible))
+	}
+	visible, window = buildChartWindow(history, 1, end)
+	if len(visible) != 2 || window.endMs-window.startMs != 60*1000 {
+		t.Fatalf("one-minute window must resize the axis independently of data: %d points, %+v", len(visible), window)
+	}
+	oldHistory := []Sample{{Timestamp: end - 120_000, CPU: 30}}
+	visible, _ = buildChartWindow(oldHistory, 1, end)
+	if len(visible) != 0 {
+		t.Fatalf("points outside the selected window must be hidden, got %d", len(visible))
+	}
+}
+
+func TestChartRangeEditorAppliesImmediately(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	if m.chartMinutes != 5 {
+		t.Fatalf("default chart range must be 5 minutes, got %v", m.chartMinutes)
+	}
+	m.chartRangeEditor.SetText("12")
+	m.syncChartRangeFromEditor()
+	if m.chartMinutes != 12 || m.chartRangeStatus != "" {
+		t.Fatalf("valid input must apply immediately: minutes=%v status=%q", m.chartMinutes, m.chartRangeStatus)
+	}
+	m.chartRangeEditor.SetText("0")
+	m.syncChartRangeFromEditor()
+	if m.chartMinutes != 12 || m.chartRangeStatus == "" {
+		t.Fatalf("invalid input must keep previous range and show a message: minutes=%v status=%q", m.chartMinutes, m.chartRangeStatus)
+	}
+}
+
+func TestParseLoggedUserHandlesLocalAndRemoteSessions(t *testing.T) {
+	local, ok := parseLoggedUser("root tty1 2026-12-25 05:00")
+	if !ok || local.Name != "root" || local.TTY != "tty1" || local.LoginAt != "2026-12-25 05:00" || local.From != "" {
+		t.Fatalf("unexpected local user: ok=%v %+v", ok, local)
+	}
+	remote, ok := parseLoggedUser("alice pts/5 2026-12-25 06:12 ( 2001:db8::1 )")
+	if !ok || remote.Name != "alice" || remote.TTY != "pts/5" || remote.From != "2001:db8::1" || remote.LoginAt != "2026-12-25 06:12" {
+		t.Fatalf("unexpected remote user: ok=%v %+v", ok, remote)
+	}
+	if _, ok := parseLoggedUser("   "); ok {
+		t.Fatal("empty line must not produce a user")
+	}
+}
+
+func TestServiceLogEditorWrapsSelectsAndKeepsFullText(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	m.activeTab = tabServices
+	m.services = []ServiceUnit{{Unit: "nginx.service", Active: "active", Sub: "running", Description: "nginx"}}
+	m.selectedService = "nginx.service"
+	longLine := strings.Repeat("2026-12-25T06:12:00+00:00 nginx info request completed ", 20)
+	lines := []string{longLine, "second line"}
+	m.serviceLogLines.SetLines(lines)
+
+	render := func() layout.Context {
+		var ops op.Ops
+		router := new(input.Router)
+		gtx := layout.Context{
+			Ops:         &ops,
+			Now:         time.Now(),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(980, 640)),
+			Source:      router.Source(),
+		}
+		m.layout(gtx)
+		return gtx
+	}
+	gtx := render()
+	if !m.serviceLogEditor.ReadOnly || m.serviceLogEditor.SingleLine || m.serviceLogEditor.WrapPolicy != text.WrapGraphemes {
+		t.Fatalf("log editor must be read-only, multiline and wrap long log lines: %+v", m.serviceLogEditor)
+	}
+	if !m.serviceLogEditor.PaintSelectionWhenUnfocused {
+		t.Fatal("selection must stay visible when the Copy button takes focus")
+	}
+	if got, want := m.serviceLogEditor.Text(), strings.Join(lines, "\n"); got != want {
+		t.Fatalf("editor must contain the complete log text, got %d chars want %d", len(got), len(want))
+	}
+	if m.serviceLogEditor.SelectionLen() != 0 {
+		t.Fatal("a freshly loaded log must not start with a selection")
+	}
+	m.serviceLogEditor.SetCaret(0, 9)
+	if got, want := m.serviceLogEditor.SelectedText(), longLine[:9]; got != want {
+		t.Fatalf("selection copy text mismatch: got %q want %q", got, want)
+	}
+	m.copyServiceLog(gtx)
+	m.mu.RLock()
+	copyStatus := m.serviceLogActionStatus
+	m.mu.RUnlock()
+	if !strings.Contains(copyStatus, "Скопировано") || !strings.Contains(copyStatus, "выделенный фрагмент") {
+		t.Fatalf("copy action must report selected fragment: %q", copyStatus)
+	}
+
+	// A streaming append must keep the full text and the user's selection offsets.
+	m.serviceLogLines.Append("third line")
+	render()
+	if got, want := m.serviceLogEditor.Text(), strings.Join(append(lines, "third line"), "\n"); got != want {
+		t.Fatalf("appended log line is missing from editor")
+	}
+	if got, want := m.serviceLogEditor.SelectedText(), longLine[:9]; got != want {
+		t.Fatalf("selection must survive a log update: got %q want %q", got, want)
+	}
+	m.selectAllServiceLog()
+	if m.serviceLogEditor.SelectionLen() != m.serviceLogEditor.Len() {
+		t.Fatalf("select all must select the whole log: selection=%d len=%d", m.serviceLogEditor.SelectionLen(), m.serviceLogEditor.Len())
+	}
+}
+
+func TestLogExportHelpers(t *testing.T) {
+	name := defaultLogExportName("nginx.service")
+	if !strings.HasPrefix(name, "nginx.service-") || !strings.HasSuffix(name, ".log") {
+		t.Fatalf("unexpected default log name: %q", name)
+	}
+	if strings.ContainsAny(defaultLogExportName("bad/unit name"), "/ ") {
+		t.Fatalf("default export name must be a safe filename")
+	}
+	if got := appleScriptQuoted(`a"b\c`); got != `"a\"b\\c"` {
+		t.Fatalf("unexpected AppleScript quoting: %s", got)
+	}
+}
