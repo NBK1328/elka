@@ -37,36 +37,39 @@ type ColorPalette struct {
 }
 
 type AppSettings struct {
-	Language                 string         `json:"language"`
-	ShowHostGroups           bool           `json:"showHostGroups"`
-	ShowSidebarToggle        bool           `json:"showSidebarToggle"`
-	ServerMetrics            bool           `json:"serverMetrics"`
-	InputBroadcastProtection bool           `json:"inputBroadcastProtection"`
-	MonitorDebugLog          bool           `json:"monitorDebugLog"`
-	HostViewMode             string         `json:"hostViewMode"`
-	GroupViewMode            string         `json:"groupViewMode"`
-	AppBackgroundColor       string         `json:"appBackgroundColor,omitempty"`
-	AppForegroundColor       string         `json:"appForegroundColor,omitempty"`
-	AppAccentColor           string         `json:"appAccentColor,omitempty"`
-	AppFontFamily            string         `json:"appFontFamily,omitempty"`
-	TerminalBackground       string         `json:"terminalBackground,omitempty"`
-	TerminalForeground       string         `json:"terminalForeground,omitempty"`
-	TerminalCursor           string         `json:"terminalCursor,omitempty"`
-	TerminalCursorStyle      string         `json:"terminalCursorStyle,omitempty"`
-	TerminalFontFamily       string         `json:"terminalFontFamily,omitempty"`
-	TerminalFontSize         int            `json:"terminalFontSize,omitempty"`
-	TerminalScrollback       int            `json:"terminalScrollback,omitempty"`
-	SplitPaneBorder          string         `json:"splitPaneBorder,omitempty"`
-	SplitPaneHeaderColor     string         `json:"splitPaneHeaderColor,omitempty"`
-	ServerMetricsColor       string         `json:"serverMetricsColor,omitempty"`
-	SidebarColor             string         `json:"sidebarColor,omitempty"`
-	InputColor               string         `json:"inputColor,omitempty"`
-	RingColor                string         `json:"ringColor,omitempty"`
-	SavedPalettes            []ColorPalette `json:"savedPalettes,omitempty"`
-	GroupViewModeVersion     int            `json:"groupViewModeVersion,omitempty"`
-	VaultDirectory           string         `json:"vaultDirectory"`
-	PendingVaultDirectory    string         `json:"pendingVaultDirectory,omitempty"`
-	PendingVaultAction       string         `json:"pendingVaultAction,omitempty"`
+	Language                 string `json:"language"`
+	ShowHostGroups           bool   `json:"showHostGroups"`
+	ShowSidebarToggle        bool   `json:"showSidebarToggle"`
+	ServerMetrics            bool   `json:"serverMetrics"`
+	InputBroadcastProtection bool   `json:"inputBroadcastProtection"`
+	MonitorDebugLog          bool   `json:"monitorDebugLog"`
+	// MonitorLogPath is read-only and filled by GetSettings so the settings page can show where
+	// the monitoring helper writes its diagnostic log.
+	MonitorLogPath        string         `json:"monitorLogPath,omitempty"`
+	HostViewMode          string         `json:"hostViewMode"`
+	GroupViewMode         string         `json:"groupViewMode"`
+	AppBackgroundColor    string         `json:"appBackgroundColor,omitempty"`
+	AppForegroundColor    string         `json:"appForegroundColor,omitempty"`
+	AppAccentColor        string         `json:"appAccentColor,omitempty"`
+	AppFontFamily         string         `json:"appFontFamily,omitempty"`
+	TerminalBackground    string         `json:"terminalBackground,omitempty"`
+	TerminalForeground    string         `json:"terminalForeground,omitempty"`
+	TerminalCursor        string         `json:"terminalCursor,omitempty"`
+	TerminalCursorStyle   string         `json:"terminalCursorStyle,omitempty"`
+	TerminalFontFamily    string         `json:"terminalFontFamily,omitempty"`
+	TerminalFontSize      int            `json:"terminalFontSize,omitempty"`
+	TerminalScrollback    int            `json:"terminalScrollback,omitempty"`
+	SplitPaneBorder       string         `json:"splitPaneBorder,omitempty"`
+	SplitPaneHeaderColor  string         `json:"splitPaneHeaderColor,omitempty"`
+	ServerMetricsColor    string         `json:"serverMetricsColor,omitempty"`
+	SidebarColor          string         `json:"sidebarColor,omitempty"`
+	InputColor            string         `json:"inputColor,omitempty"`
+	RingColor             string         `json:"ringColor,omitempty"`
+	SavedPalettes         []ColorPalette `json:"savedPalettes,omitempty"`
+	GroupViewModeVersion  int            `json:"groupViewModeVersion,omitempty"`
+	VaultDirectory        string         `json:"vaultDirectory"`
+	PendingVaultDirectory string         `json:"pendingVaultDirectory,omitempty"`
+	PendingVaultAction    string         `json:"pendingVaultAction,omitempty"`
 }
 
 // Terminal history limits. Every scrollback line costs the terminal three words per column of live
@@ -112,6 +115,11 @@ func NewSettingsService(appDir, databaseName string, app *application.App, resta
 	}
 }
 
+// monitorLogPath mirrors the path monitoring.Service uses for the helper diagnostic log.
+func (s *SettingsService) monitorLogPath() string {
+	return filepath.Join(s.appDir, "monitor-helper.log")
+}
+
 func (s *SettingsService) GetSettings() (AppSettings, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
@@ -137,6 +145,7 @@ func (s *SettingsService) GetSettings() (AppSettings, error) {
 		TerminalScrollback:       DefaultTerminalScrollback,
 		GroupViewModeVersion:     1,
 		VaultDirectory:           s.appDir,
+		MonitorLogPath:           s.monitorLogPath(),
 	}
 
 	data, err := os.ReadFile(s.configPath)
@@ -152,6 +161,7 @@ func (s *SettingsService) GetSettings() (AppSettings, error) {
 	if err != nil {
 		return settings, err
 	}
+	settings.MonitorLogPath = s.monitorLogPath()
 	// A file written before the field existed leaves it at zero, which would otherwise read as "no
 	// history at all" instead of "the default amount of history".
 	if settings.TerminalScrollback != DefaultTerminalScrollback {

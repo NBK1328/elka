@@ -26,6 +26,9 @@ func TestApplyPendingVaultDirectoryMovesDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if want := filepath.Join(appDir, "monitor-helper.log"); current.MonitorLogPath != want {
+		t.Fatalf("monitoring log path = %q, want %q", current.MonitorLogPath, want)
+	}
 	current.VaultDirectory = oldDirectory
 	current.PendingVaultDirectory = newDirectory
 	current.PendingVaultAction = "move"

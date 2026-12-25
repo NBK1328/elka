@@ -381,11 +381,11 @@ func (m *monitorApp) copyContainerText(gtx layout.Context, textValue, label stri
 func (m *monitorApp) containerTableRow(gtx layout.Context, cells []string, weights []float32, header, striped bool) layout.Dimensions {
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-			bg := color.NRGBA{R: 24, G: 24, B: 27, A: 255}
+			bg := colorCard
 			if header {
 				bg = colorInput
 			} else if striped {
-				bg = color.NRGBA{R: 29, G: 29, B: 33, A: 255}
+				bg = colorRowAlt
 			}
 			rect := image.Rectangle{Max: gtx.Constraints.Min}
 			paintFill(gtx, bg, rect)
@@ -826,10 +826,10 @@ func (m *monitorApp) layoutContainersListAndDetail(gtx layout.Context, container
 							return material.Clickable(gtx, click, func(gtx layout.Context) layout.Dimensions {
 								return layout.Stack{}.Layout(gtx,
 									layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-										col := color.NRGBA{R: 24, G: 24, B: 27, A: 255}
+										col := colorCard
 										borderCol := colorBorder
 										if active {
-											col = color.NRGBA{R: 39, G: 39, B: 42, A: 255}
+											col = colorInput
 											borderCol = colorAccent
 										}
 										rect := image.Rectangle{Max: gtx.Constraints.Min}
@@ -1160,7 +1160,7 @@ func (m *monitorApp) containerMiniChart(gtx layout.Context, title, valueUnit str
 		return layout.Dimensions{Size: size}
 	}
 	// horizontal grid 0/50/100
-	gridColor := color.NRGBA{R: 32, G: 32, B: 36, A: 255}
+	gridColor := colorGrid
 	thickness := gtx.Dp(unit.Dp(1))
 	if thickness < 1 {
 		thickness = 1
@@ -1317,7 +1317,7 @@ func (m *monitorApp) containerLogsCard(gtx layout.Context, container Container, 
 						style := material.Editor(m.theme, &m.containerLogEditor, "")
 						style.Color = colorFg
 						style.TextSize = 13
-						style.SelectionColor = color.NRGBA{R: 56, G: 189, B: 248, A: 90}
+						style.SelectionColor = colorSelection
 						return style.Layout(gtx)
 					})
 				}),

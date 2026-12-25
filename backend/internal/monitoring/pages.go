@@ -15,6 +15,7 @@ import (
 	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/text"
@@ -650,7 +651,7 @@ func (m *monitorApp) layoutServices(gtx layout.Context) layout.Dimensions {
 										style := material.Editor(m.theme, &m.serviceLogEditor, "")
 										style.Color = colorFg
 										style.TextSize = 13
-										style.SelectionColor = color.NRGBA{R: 56, G: 189, B: 248, A: 90}
+										style.SelectionColor = colorSelection
 										return style.Layout(gtx)
 									})
 								}),
@@ -697,28 +698,37 @@ func (m *monitorApp) compactButton(gtx layout.Context, click *widget.Clickable, 
 	return btn.Layout(gtx)
 }
 
-func (m *monitorApp) optionButton(gtx layout.Context, click *widget.Clickable, label string, active bool) layout.Dimensions {
-	background := colorInput
-	textColor := colorMuted
-	if active {
-		background = colorAccent
-		textColor = colorBg
-	}
-	return layout.Inset{Right: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return material.Clickable(gtx, click, func(gtx layout.Context) layout.Dimensions {
-			return layout.Stack{Alignment: layout.Center}.Layout(gtx,
-				layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-					rect := image.Rectangle{Max: gtx.Constraints.Min}
-					clipRRectFill(gtx, rect, background)
-					return layout.Dimensions{Size: gtx.Constraints.Min}
-				}),
-				layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, label, 13, textColor)
-					})
-				}),
-			)
+func (m *monitorApp) pillButton(gtx layout.Context, click *widget.Clickable, label string, active bool, textSize unit.Sp, padding layout.Inset, inactiveBg, hoverBg, activeBg color.NRGBA) layout.Dimensions {
+	return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		background := inactiveBg
+		textColor := colorMuted
+		if active {
+			background = activeBg
+			textColor = colorBg
+		} else if click.Hovered() {
+			background = hoverBg
+			textColor = colorFg
+		}
+		macro := op.Record(gtx.Ops)
+		dims := padding.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return m.label(gtx, label, textSize, textColor)
 		})
+		call := macro.Stop()
+		if dims.Size.X > 0 && dims.Size.Y > 0 && background.A > 0 {
+			rect := image.Rectangle{Max: dims.Size}
+			radius := dims.Size.Y / 2
+			paint.FillShape(gtx.Ops, background, clip.UniformRRect(rect, radius).Op(gtx.Ops))
+		}
+		call.Add(gtx.Ops)
+		return dims
+	})
+}
+
+func (m *monitorApp) optionButton(gtx layout.Context, click *widget.Clickable, label string, active bool) layout.Dimensions {
+	return layout.Inset{Right: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return m.pillButton(gtx, click, label, active, 13,
+			layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(10), Right: unit.Dp(10)},
+			colorInput, colorBorder, colorAccent)
 	})
 }
 

@@ -12,6 +12,7 @@ export class AppSettings {
     "serverMetrics": boolean;
     "inputBroadcastProtection": boolean;
     "monitorDebugLog": boolean;
+    "monitorLogPath"?: string;
     "hostViewMode": string;
     "groupViewMode": string;
     "appBackgroundColor"?: string;

@@ -27,19 +27,6 @@ import (
 	"elka-desktop/backend/internal/services/ssh"
 )
 
-var (
-	colorBg     = color.NRGBA{R: 9, G: 9, B: 11, A: 255}
-	colorCard   = color.NRGBA{R: 24, G: 24, B: 27, A: 255}
-	colorInput  = color.NRGBA{R: 39, G: 39, B: 42, A: 255}
-	colorBorder = color.NRGBA{R: 63, G: 63, B: 70, A: 255}
-	colorFg     = color.NRGBA{R: 250, G: 250, B: 250, A: 255}
-	colorMuted  = color.NRGBA{R: 161, G: 161, B: 170, A: 255}
-	colorAccent = color.NRGBA{R: 56, G: 189, B: 248, A: 255}
-	colorGood   = color.NRGBA{R: 52, G: 211, B: 153, A: 255}
-	colorWarn   = color.NRGBA{R: 245, G: 158, B: 11, A: 255}
-	colorCrit   = color.NRGBA{R: 239, G: 68, B: 68, A: 255}
-)
-
 const (
 	tabOverview = iota
 	tabDetails
@@ -136,8 +123,10 @@ type monitorApp struct {
 	cmdJumps  []*xssh.Client
 
 	// Snapshot.
-	snapshotClick  widget.Clickable
-	snapshotStatus string
+	snapshotClick    widget.Clickable
+	snapshotStatus   string
+	themeName        string
+	themeToggleClick widget.Clickable
 
 	// Throttles UI invalidation while a log/tool stream is producing many lines.
 	invalidMu      sync.Mutex
@@ -347,12 +336,6 @@ func runWithParent(cfg WindowConfig, parentClosed <-chan struct{}) error {
 
 func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowConfig) *monitorApp {
 	theme := material.NewTheme()
-	theme.Palette = material.Palette{
-		Bg:         colorBg,
-		Fg:         colorFg,
-		ContrastBg: color.NRGBA{R: 63, G: 63, B: 70, A: 255},
-		ContrastFg: colorFg,
-	}
 	theme.TextSize = 15
 	m := &monitorApp{
 		cfg:                   cfg,
@@ -416,6 +399,7 @@ func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowCon
 	m.toolLines.SetText("300")
 	m.tailFollow.Value = true
 	m.grepFixed.Value = true
+	m.applyTheme(initialMonitorTheme(cfg.AppDir))
 	return m
 }
 
@@ -730,6 +714,9 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	if m.snapshotClick.Clicked(gtx) {
 		m.takeSnapshot()
 	}
+	if m.themeToggleClick.Clicked(gtx) {
+		m.toggleTheme()
+	}
 	return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -751,6 +738,18 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 				)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				themeLabel := "Светлая тема"
+				if m.themeName == themeLight {
+					themeLabel = "Тёмная тема"
+				}
+				btn := material.Button(m.theme, &m.themeToggleClick, themeLabel)
+				btn.Background = colorInput
+				btn.Color = colorFg
+				btn.TextSize = 14
+				btn.Inset = layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}
+				return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, btn.Layout)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				btn := material.Button(m.theme, &m.snapshotClick, "Снапшот")
 				btn.Background = colorAccent
 				btn.Color = colorBg
@@ -764,50 +763,51 @@ func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 	m.mu.RLock()
 	snapshotStatus := m.snapshotStatus
 	m.mu.RUnlock()
-	return layout.Inset{Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		children := make([]layout.FlexChild, 0, len(tabTitles)+1)
-		for index, title := range tabTitles {
-			index := index
-			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if m.tabClicks[index].Clicked(gtx) {
-					m.activeTab = index
+	return layout.Inset{Bottom: unit.Dp(10), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Stack{}.Layout(gtx,
+			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+				rect := image.Rectangle{Max: gtx.Constraints.Min}
+				radius := gtx.Dp(unit.Dp(14))
+				rr := clip.UniformRRect(rect, radius)
+				paint.FillShape(gtx.Ops, colorCard, rr.Op(gtx.Ops))
+				borderW := float32(gtx.Dp(unit.Dp(1)))
+				if borderW < 1 {
+					borderW = 1
 				}
-				active := m.activeTab == index
-				background := colorCard
-				if active {
-					background = colorAccent
-				}
-				textColor := colorFg
-				if active {
-					textColor = colorBg
-				}
-				return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return material.Clickable(gtx, &m.tabClicks[index], func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return layout.Stack{Alignment: layout.Center}.Layout(gtx,
-								layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-									rect := image.Rectangle{Max: gtx.Constraints.Min}
-									paint.FillShape(gtx.Ops, background, clip.UniformRRect(rect, gtx.Dp(unit.Dp(6))).Op(gtx.Ops))
-									return layout.Dimensions{Size: gtx.Constraints.Min}
-								}),
-								layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-									return m.label(gtx, title, 14, textColor)
-								}),
-							)
-						})
-					})
+				paint.FillShape(gtx.Ops, colorGrid, clip.Stroke{Path: rr.Path(gtx.Ops), Width: borderW}.Op())
+				return layout.Dimensions{Size: gtx.Constraints.Min}
+			}),
+			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(4), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					children := make([]layout.FlexChild, 0, len(tabTitles)+1)
+					for index, title := range tabTitles {
+						index := index
+						title := title
+						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if m.tabClicks[index].Clicked(gtx) {
+								m.activeTab = index
+							}
+							return m.pillButton(gtx, &m.tabClicks[index], title, m.activeTab == index, 14,
+								layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(14), Right: unit.Dp(14)},
+								color.NRGBA{}, colorInput, colorAccent)
+						}))
+					}
+					if snapshotStatus != "" {
+						children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							label := material.Label(m.theme, 13, snapshotStatus)
+							label.Color = colorMuted
+							label.MaxLines = 1
+							return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, label.Layout)
+						}))
+					} else {
+						children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
+						}))
+					}
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(unit.Dp(4))}.Layout(gtx, children...)
 				})
-			}))
-		}
-		if snapshotStatus != "" {
-			children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				label := material.Label(m.theme, 13, snapshotStatus)
-				label.Color = colorMuted
-				label.MaxLines = 1
-				return layout.Inset{Left: unit.Dp(12)}.Layout(gtx, label.Layout)
-			}))
-		}
-		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+			}),
+		)
 	})
 }
 

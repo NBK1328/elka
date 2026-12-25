@@ -237,6 +237,7 @@ export function SettingsPage() {
     const [isDisablePasswordOpen, setIsDisablePasswordOpen] = useState(false);
     const [disablePassword, setDisablePassword] = useState("");
     const [monitorDebugLog, setMonitorDebugLog] = useState(false);
+    const [monitorLogPath, setMonitorLogPath] = useState("");
 
     useEffect(() => setAppearanceDraft(appearance), [appearance]);
 
@@ -259,6 +260,7 @@ export function SettingsPage() {
             .then((settings) => {
                 setVaultDirectory(settings.vaultDirectory || "");
                 setMonitorDebugLog(settings.monitorDebugLog === true);
+                setMonitorLogPath(settings.monitorLogPath || "");
                 // Guard against a settings file that predates the field, and against a palette whose
                 // name never made it to disk: an empty label would render as a blank dropdown row.
                 setSavedPalettes((settings.savedPalettes || []).filter((palette) => palette.name?.trim()));
@@ -691,9 +693,14 @@ export function SettingsPage() {
                     </label>
 
                     <label htmlFor="monitor_debug_log-switch" className="flex cursor-pointer items-center justify-between gap-4">
-                        <div className="flex flex-col">
+                        <div className="flex min-w-0 flex-col">
                             <span className="text-sm font-medium text-foreground">{t("monitor_debug_log_title")}</span>
                             <span className="text-xs text-muted-foreground">{t("monitor_debug_log_desc")}</span>
+                            {monitorLogPath && (
+                                <span className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground" title={monitorLogPath}>
+                                    {t("monitor_debug_log_path", {path: monitorLogPath})}
+                                </span>
+                            )}
                         </div>
                         <Switch
                             id="monitor_debug_log-switch"

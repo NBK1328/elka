@@ -114,5 +114,6 @@
   "monitoring_title": "Monitoring",
   "monitoring_no_session": "No active SSH session for monitoring",
   "monitor_debug_log_title": "Monitoring debug log",
-  "monitor_debug_log_desc": "Write monitoring window diagnostics to monitor-helper.log. Off by default."
+  "monitor_debug_log_desc": "Write monitoring window diagnostics to monitor-helper.log. Off by default.",
+  "monitor_debug_log_path": "Path: {{path}}"
 }

@@ -143,6 +143,11 @@ func chartSubtitle(spec chartSpec, sample Sample, cores int, thresholds Threshol
 }
 
 func colorFromHex(value string) color.NRGBA {
+	if activeTheme == themeLight {
+		if mapped, ok := lightChartColors[strings.ToLower(value)]; ok {
+			value = mapped
+		}
+	}
 	var r, g, b uint8
 	if _, err := fmt.Sscanf(value, "#%02x%02x%02x", &r, &g, &b); err != nil {
 		return colorAccent
@@ -152,6 +157,14 @@ func colorFromHex(value string) color.NRGBA {
 
 func seriesColors(spec chartSpec) []color.NRGBA {
 	base := colorFromHex(spec.Color)
+	if activeTheme == themeLight {
+		return []color.NRGBA{
+			base,
+			{R: 8, G: 145, B: 178, A: 255},
+			{R: 202, G: 138, B: 4, A: 255},
+			{R: 219, G: 39, B: 119, A: 255},
+		}
+	}
 	return []color.NRGBA{
 		base,
 		{R: 34, G: 211, B: 238, A: 255},
@@ -761,14 +774,14 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	// they never compete with the metric line.
 	for i := 0; i <= 4; i++ {
 		y := int(topMargin + plotH*float32(i)/4)
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 32, G: 32, B: 36, A: 255}, clip.Rect{
+		paint.FillShape(gtx.Ops, colorGrid, clip.Rect{
 			Min: image.Pt(int(leftMargin), y),
 			Max: image.Pt(int(width-rightMargin), y+gridThickness),
 		}.Op())
 	}
 	for i := 0; i <= 3; i++ {
 		x := int(leftMargin + plotW*float32(i)/3)
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 25, G: 25, B: 28, A: 255}, clip.Rect{
+		paint.FillShape(gtx.Ops, colorGridSubtle, clip.Rect{
 			Min: image.Pt(x, int(topMargin)),
 			Max: image.Pt(x+gridThickness, int(height-bottomMargin)),
 		}.Op())
@@ -1563,7 +1576,7 @@ func (m *monitorApp) progressBar(gtx layout.Context, percent float64, col color.
 	}
 	gtx.Constraints.Min = image.Pt(width, height)
 	gtx.Constraints.Max = image.Pt(width, height)
-	paint.FillShape(gtx.Ops, color.NRGBA{R: 39, G: 39, B: 42, A: 255}, clip.UniformRRect(image.Rect(0, 0, width, height), height/2).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, colorTrack, clip.UniformRRect(image.Rect(0, 0, width, height), height/2).Op(gtx.Ops))
 	if percent > 0 {
 		if percent > 100 {
 			percent = 100

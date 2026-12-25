@@ -114,5 +114,6 @@
   "monitoring_title": "Мониторинг",
   "monitoring_no_session": "Нет активной SSH-сессии для мониторинга",
   "monitor_debug_log_title": "Диагностический лог мониторинга",
-  "monitor_debug_log_desc": "Записывать диагностику окна мониторинга в monitor-helper.log. По умолчанию выключено."
+  "monitor_debug_log_desc": "Записывать диагностику окна мониторинга в monitor-helper.log. По умолчанию выключено.",
+  "monitor_debug_log_path": "Путь: {{path}}"
 }
