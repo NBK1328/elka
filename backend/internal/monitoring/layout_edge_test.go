@@ -16,6 +16,23 @@ func TestLayoutEdgeSamples(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "edge", Host: "h", AppDir: t.TempDir()})
+	m.containersStarted = true
+	m.containersLoaded = true
+	m.containerRuntime = ContainerRuntime{Kind: "docker", Version: "24.0.7", ComposeVersion: "2.24.6", SwarmState: "active", SwarmManager: true}
+	m.containers = []Container{
+		{ID: "abcdef1234567890", Name: "web", Image: "nginx:latest", State: "running", Status: "Up 2 hours (healthy)", Health: "healthy", Ports: "0.0.0.0:80->80/tcp", RunningFor: "2 hours", ComposeProject: "shop", ComposeService: "web", HasInspect: true, StartedAt: time.Now().Add(-2 * time.Hour).Format(time.RFC3339Nano), RestartCount: 3, RestartPolicy: "unless-stopped", HasStats: true, CPU: 12.5, MemBytes: 50 * 1024 * 1024, MemLimit: 1024 * 1024 * 1024, MemPercent: 4.9, NetRxPerSec: 1200, NetTxPerSec: 3400, BlockReadPerSec: 1000, BlockWritePerSec: 2000, PIDs: 4},
+		{ID: "fedcba0987654321", Name: "db", Image: "postgres:16", State: "exited", Status: "Exited (0) 1 hour ago", ComposeProject: "shop", ComposeService: "db"},
+	}
+	m.selectedContainerID = "abcdef1234567890"
+	m.selectedContainerName = "web"
+	m.selectedContainerDetails = ContainerDetails{ID: "abcdef1234567890", Running: true, Status: "running", StartedAt: time.Now().Add(-2 * time.Hour).Format(time.RFC3339Nano), RestartCount: 2, RestartPolicy: "unless-stopped", PID: 123, Mounts: 2, Networks: []string{"shop_default"}}
+	m.containerCopyStatus = "Скопировано: тест"
+	m.containerHistory["abcdef1234567890"] = []ContainerSample{{Timestamp: time.Now().Add(-3 * time.Second).UnixMilli(), CPU: 10, MemPercent: 4}, {Timestamp: time.Now().UnixMilli(), CPU: 12.5, MemPercent: 4.9}}
+	m.containerLogLines.SetLines([]string{"container log one", "container log two"})
+	m.composeProjects = []ComposeProject{{Name: "shop", Status: "running(1)", ConfigFiles: "/srv/shop/compose.yml", Total: 2, Running: 1, Services: []ComposeService{{Name: "web", Total: 1, Running: 1}, {Name: "db", Total: 1, Running: 0}}}}
+	m.swarmServices = []SwarmService{{ID: "svc1", Name: "api", Mode: "replicated", Replicas: "2/2", Image: "api:latest", Ports: "80"}}
+	m.swarmNodes = []SwarmNode{{Hostname: "node-1", Status: "Ready", Availability: "Active", ManagerStatus: "Leader", EngineVersion: "24.0.7"}}
+	m.swarmStacks = []SwarmStack{{Name: "prod", Services: "2", Orchestrator: "swarm"}}
 	sample := Sample{CPU: -1, IOWait: -1, Load1: -1, Load5: -1, Load15: -1, Memory: -1, Swap: -1, Disk: -1, NetworkIn: -1, NetworkOut: -1, Uptime: -1, ProcessesRunning: -1, ProcessesTotal: -1, Cores: 1}
 	cores := make([]CoreSample, 64)
 	for i := range cores {
@@ -58,12 +75,24 @@ func TestLayoutEdgeSamples(t *testing.T) {
 	var ops op.Ops
 	router := new(input.Router)
 	gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(980, 640)), Source: router.Source()}
-	for tab := 0; tab < 5; tab++ {
+	for tab := 0; tab < 6; tab++ {
 		m.activeTab = tab
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
 					t.Fatalf("tab %d panic: %v", tab, r)
+				}
+			}()
+			m.layout(gtx)
+		}()
+	}
+	for subtab := 1; subtab <= 2; subtab++ {
+		m.activeTab = tabContainers
+		m.containerSubtabs = subtab
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("containers subtab %d panic: %v", subtab, r)
 				}
 			}()
 			m.layout(gtx)
@@ -104,6 +133,31 @@ func TestLayoutAllSeriesMissing(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
 					t.Fatalf("tab %d panic: %v", tab, r)
+				}
+			}()
+			m.layout(gtx)
+		}()
+	}
+}
+
+func TestLayoutContainersWithoutRuntime(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "edge", Host: "h", AppDir: t.TempDir()})
+	m.activeTab = tabContainers
+	m.containersStarted = true
+	m.containersLoaded = true
+	m.containerRuntime = ContainerRuntime{}
+	m.containersError = "Docker и Podman не найдены на сервере"
+	var ops op.Ops
+	router := new(input.Router)
+	gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(980, 640)), Source: router.Source()}
+	for subtab := 0; subtab <= 2; subtab++ {
+		m.containerSubtabs = subtab
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("containers without runtime, subtab %d panic: %v", subtab, r)
 				}
 			}()
 			m.layout(gtx)

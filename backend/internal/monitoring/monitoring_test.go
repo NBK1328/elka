@@ -294,6 +294,13 @@ func TestAllMonitorPagesLayout(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	m.containersStarted = true
+	m.containersLoaded = true
+	m.containerRuntime = ContainerRuntime{Kind: "docker", Version: "24.0.7"}
+	m.containerLogLines.SetLines([]string{"container line"})
+	m.containers = []Container{{ID: "abc123", Name: "web", Image: "nginx", State: "running", HasStats: true, CPU: 5}}
+	m.selectedContainerID = "abc123"
+	m.selectedContainerName = "web"
 	now := time.Now()
 	for i := 0; i < 20; i++ {
 		m.history = append(m.history, Sample{Timestamp: now.UnixMilli(), CPU: 20 + float64(i), Memory: 55, Disk: 40, Cores: 4, Load1: 1.2})
@@ -313,7 +320,7 @@ func TestAllMonitorPagesLayout(t *testing.T) {
 		Constraints: layout.Exact(image.Pt(1280, 860)),
 		Source:      router.Source(),
 	}
-	for tab := 0; tab < 5; tab++ {
+	for tab := 0; tab < 6; tab++ {
 		m.activeTab = tab
 		func() {
 			defer func() {
