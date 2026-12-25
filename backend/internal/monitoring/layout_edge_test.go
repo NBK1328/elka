@@ -25,14 +25,22 @@ func TestLayoutEdgeSamples(t *testing.T) {
 	sample.Disks = []DiskSample{{Mount: "/", UsedBytes: 0, TotalBytes: 0, Percent: -1}, {Mount: "/a b c", UsedBytes: 1, TotalBytes: 2, Percent: 120}}
 	sample.Inodes = []InodeSample{{Mount: "/", Used: 0, Total: 0, Percent: -1}, {Mount: "/a b c", Used: 10, Total: 100, Percent: 110}}
 	sample.DiskIO = []DiskIOMetric{
-		{Device: "sda", ReadIOPS: 12.5, WriteIOPS: 3, AwaitMs: 150, ReadAwaitMs: 200, WriteAwaitMs: 50, Util: 99, ReadBytesPerSec: 1e9, WriteBytesPerSec: 2e6},
-		{Device: "nvme0n1", ReadIOPS: 0, WriteIOPS: 0, AwaitMs: 0, Util: 0},
+		{Device: "sda", QueueDepth: 5, ReadIOPS: 12.5, WriteIOPS: 3, AwaitMs: 150, ReadAwaitMs: 200, WriteAwaitMs: 50, Util: 99, ReadBytesPerSec: 1e9, WriteBytesPerSec: 2e6},
+		{Device: "nvme0n1", QueueDepth: 0, ReadIOPS: 0, WriteIOPS: 0, AwaitMs: 0, Util: 0},
 	}
 	sample.DiskReadBps, sample.DiskWriteBps = 1e9, 2e6
 	sample.DiskReadIOPS, sample.DiskWriteIOPS = 12.5, 3
 	sample.DiskAwaitMax, sample.DiskAwaitAvg, sample.DiskUtil = 150, 75, 99
+	sample.DiskQueueMax, sample.DiskQueueTotal = 5, 5
 	sample.NetworkErrors, sample.NetworkDrops = 12.5, 3.5
 	sample.OpenFiles, sample.TCPConnections = 12345, 42
+	sample.CPUSystem, sample.CPUSoftIRQ, sample.CPUSteal = 4.5, 1.5, 0.5
+	sample.PSICPU, sample.PSIMemory, sample.PSIIO, sample.PSIMemoryFull, sample.PSIIOFull = 12.5, 3.5, 1.25, 2.0, 8.5
+	sample.MemDirtyBytes, sample.MemWritebackBytes, sample.MemCachedBytes = 1e6, 2e5, 1e9
+	sample.MemBuffersBytes, sample.MemSlabBytes, sample.MemPageTablesBytes = 1e8, 5e8, 2e7
+	sample.TCPRetransPerSec, sample.TCPRetransPercent = 12.5, 0.75
+	sample.TCPListenOverflowsPerSec, sample.TCPListenDropsPerSec, sample.TCPEstablished = 1.5, 2.5, 35
+	sample.EntropyBits, sample.ZombieProcesses, sample.DStateProcesses = 256, 2, 1
 	sample.Users = []LoggedUser{
 		{Name: "gatinam", TTY: "pts/0", LoginAt: "2026-12-25 06:12", From: "203.0.113.5"},
 		{Name: "root", TTY: "tty1", LoginAt: "2026-12-25 05:00"},

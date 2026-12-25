@@ -32,6 +32,11 @@ func chartSpecs(c Thresholds) []chartSpec {
 		{Title: "Disk throughput", Unit: "B/s", Color: "#34d399", Series: func(s Sample) []float64 { return []float64{s.DiskReadBps, s.DiskWriteBps} }},
 		{Title: "Disk IOPS", Unit: "ops/s", Color: "#f472b6", Series: func(s Sample) []float64 { return []float64{s.DiskReadIOPS, s.DiskWriteIOPS} }},
 		{Title: "Network errors / drops", Unit: "/s", Color: "#f87171", Series: func(s Sample) []float64 { return []float64{s.NetworkErrors, s.NetworkDrops} }},
+		{Title: "PSI pressure", Unit: "%", Color: "#fb7185", Max: 100, Series: func(s Sample) []float64 { return []float64{s.PSICPU, s.PSIMemory, s.PSIIO} }},
+		{Title: "CPU system / softirq / steal", Unit: "%", Color: "#818cf8", Max: 100, Series: func(s Sample) []float64 { return []float64{s.CPUSystem, s.CPUSoftIRQ, s.CPUSteal} }},
+		{Title: "Disk queue", Unit: "IO", Color: "#2dd4bf", Series: func(s Sample) []float64 { return []float64{s.DiskQueueMax, s.DiskQueueTotal} }},
+		{Title: "TCP retransmits / overflows", Unit: "/s", Color: "#f97316", Series: func(s Sample) []float64 { return []float64{s.TCPRetransPerSec, s.TCPListenOverflowsPerSec} }},
+		{Title: "Memory dirty / writeback", Unit: "B", Color: "#e879f9", Series: func(s Sample) []float64 { return []float64{s.MemDirtyBytes, s.MemWritebackBytes} }},
 	}
 }
 
@@ -69,6 +74,31 @@ func chartValueText(spec chartSpec, sample Sample) string {
 			return "—"
 		}
 		return fmt.Sprintf("ошибки %.1f/с · потери %.1f/с", sample.NetworkErrors, sample.NetworkDrops)
+	case "PSI pressure":
+		if sample.PSICPU < 0 && sample.PSIMemory < 0 && sample.PSIIO < 0 {
+			return "—"
+		}
+		return fmt.Sprintf("CPU %s · RAM %s · IO %s", formatPercent(sample.PSICPU), formatPercent(sample.PSIMemory), formatPercent(sample.PSIIO))
+	case "CPU system / softirq / steal":
+		if sample.CPUSystem < 0 && sample.CPUSoftIRQ < 0 && sample.CPUSteal < 0 {
+			return "—"
+		}
+		return fmt.Sprintf("system %s · softirq %s · steal %s", formatPercent(sample.CPUSystem), formatPercent(sample.CPUSoftIRQ), formatPercent(sample.CPUSteal))
+	case "Disk queue":
+		if sample.DiskQueueMax < 0 {
+			return "—"
+		}
+		return fmt.Sprintf("макс %s · всего %s", formatCount(sample.DiskQueueMax), formatCount(sample.DiskQueueTotal))
+	case "TCP retransmits / overflows":
+		if sample.TCPRetransPerSec < 0 {
+			return "—"
+		}
+		return fmt.Sprintf("retrans %s · overflows %s", formatPerSecond(sample.TCPRetransPerSec), formatPerSecond(sample.TCPListenOverflowsPerSec))
+	case "Memory dirty / writeback":
+		if sample.MemDirtyBytes < 0 {
+			return "—"
+		}
+		return fmt.Sprintf("dirty %s · writeback %s", formatBytes(sample.MemDirtyBytes), formatBytes(sample.MemWritebackBytes))
 	default:
 		return ""
 	}
@@ -97,6 +127,16 @@ func chartSubtitle(spec chartSpec, sample Sample, cores int, thresholds Threshol
 		return "Суммарные операции чтения и записи в секунду (iostat r/s, w/s)"
 	case "Network errors / drops":
 		return "Ошибки и потери пакетов по всем интерфейсам, кроме lo"
+	case "PSI pressure":
+		return "Pressure Stall Information · some avg10: ожидание CPU, памяти и диска"
+	case "CPU system / softirq / steal":
+		return "Детализация /proc/stat: system, softirq и steal"
+	case "Disk queue":
+		return fmt.Sprintf("Текущая очередь I/O по дискам · макс %s · всего %s", formatCount(sample.DiskQueueMax), formatCount(sample.DiskQueueTotal))
+	case "TCP retransmits / overflows":
+		return fmt.Sprintf("TCP retransmits %s · listen overflows %s · drops %s", formatPerSecond(sample.TCPRetransPerSec), formatPerSecond(sample.TCPListenOverflowsPerSec), formatPerSecond(sample.TCPListenDropsPerSec))
+	case "Memory dirty / writeback":
+		return "Несохранённые и записываемые страницы памяти (/proc/meminfo)"
 	default:
 		return ""
 	}
@@ -169,6 +209,33 @@ func chartLegend(spec chartSpec, sample Sample, hasCurrent bool) []legendItem {
 		return []legendItem{
 			{Label: withValue("Ошибки", fmt.Sprintf("%.1f/с", sample.NetworkErrors)), Color: colors[0]},
 			{Label: withValue("Потери", fmt.Sprintf("%.1f/с", sample.NetworkDrops)), Color: colors[1]},
+		}
+	case "PSI pressure":
+		return []legendItem{
+			{Label: withValue("CPU", formatPercent(sample.PSICPU)), Color: colors[0]},
+			{Label: withValue("Память", formatPercent(sample.PSIMemory)), Color: colors[1]},
+			{Label: withValue("Диск", formatPercent(sample.PSIIO)), Color: colors[2]},
+		}
+	case "CPU system / softirq / steal":
+		return []legendItem{
+			{Label: withValue("System", formatPercent(sample.CPUSystem)), Color: colors[0]},
+			{Label: withValue("SoftIRQ", formatPercent(sample.CPUSoftIRQ)), Color: colors[1]},
+			{Label: withValue("Steal", formatPercent(sample.CPUSteal)), Color: colors[2]},
+		}
+	case "Disk queue":
+		return []legendItem{
+			{Label: withValue("Макс", formatCount(sample.DiskQueueMax)), Color: colors[0]},
+			{Label: withValue("Всего", formatCount(sample.DiskQueueTotal)), Color: colors[1]},
+		}
+	case "TCP retransmits / overflows":
+		return []legendItem{
+			{Label: withValue("Retransmits", formatPerSecond(sample.TCPRetransPerSec)), Color: colors[0]},
+			{Label: withValue("Listen overflows", formatPerSecond(sample.TCPListenOverflowsPerSec)), Color: colors[1]},
+		}
+	case "Memory dirty / writeback":
+		return []legendItem{
+			{Label: withValue("Dirty", formatBytes(sample.MemDirtyBytes)), Color: colors[0]},
+			{Label: withValue("Writeback", formatBytes(sample.MemWritebackBytes)), Color: colors[1]},
 		}
 	default:
 		return nil
@@ -346,6 +413,18 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 		},
 		func(gtx layout.Context) layout.Dimensions {
 			return m.dashboardRow(gtx, chart("Disk IOPS"), chart("Network errors / drops"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("PSI pressure"), chart("CPU system / softirq / steal"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.dashboardRow(gtx, chart("Disk queue"), chart("TCP retransmits / overflows"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return chart("Memory dirty / writeback")(gtx)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.extraMetricsCard(gtx, current, hasCurrent)
 		},
 		func(gtx layout.Context) layout.Dimensions {
 			return m.dashboardRow(gtx,
@@ -550,6 +629,16 @@ func chartAxisCaption(spec chartSpec) string {
 		return "Диск, оп/с"
 	case "Network errors / drops":
 		return "Сеть, /с"
+	case "PSI pressure":
+		return "PSI, %"
+	case "CPU system / softirq / steal":
+		return "CPU mode, %"
+	case "Disk queue":
+		return "Диск, очередь IO"
+	case "TCP retransmits / overflows":
+		return "TCP, /с"
+	case "Memory dirty / writeback":
+		return "Память, Б"
 	default:
 		return spec.Title
 	}
@@ -559,8 +648,10 @@ func formatAxisValue(value float64, unit string) string {
 	switch unit {
 	case "%":
 		return fmt.Sprintf("%.0f%%", value)
-	case "B/s":
+	case "B/s", "B":
 		return formatBytes(value)
+	case "IO":
+		return fmt.Sprintf("%.0f", value)
 	case "ms":
 		if value >= 10 {
 			return fmt.Sprintf("%.0f", value)
@@ -1294,6 +1385,86 @@ func (m *monitorApp) usersCard(gtx layout.Context, sample Sample, hasCurrent boo
 	})
 }
 
+func (m *monitorApp) extraMetricsCard(gtx layout.Context, sample Sample, hasCurrent bool) layout.Dimensions {
+	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m.label(gtx, "Дополнительная диагностика", 13, colorFg)
+			}),
+		}
+		if !hasCurrent {
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return m.label(gtx, "Ожидание данных…", 11, colorMuted)
+				})
+			}))
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+		}
+		entropy := "—"
+		if sample.EntropyBits >= 0 {
+			entropy = fmt.Sprintf("%.0f бит", sample.EntropyBits)
+		}
+		pairs := [][2]string{
+			{"PSI CPU avg10", formatPercent(sample.PSICPU)},
+			{"PSI RAM avg10", formatPercent(sample.PSIMemory)},
+			{"PSI IO avg10", formatPercent(sample.PSIIO)},
+			{"PSI RAM full", formatPercent(sample.PSIMemoryFull)},
+			{"PSI IO full", formatPercent(sample.PSIIOFull)},
+			{"CPU system", formatPercent(sample.CPUSystem)},
+			{"CPU softirq", formatPercent(sample.CPUSoftIRQ)},
+			{"CPU steal", formatPercent(sample.CPUSteal)},
+			{"RAM Cached", formatBytes(sample.MemCachedBytes)},
+			{"RAM Dirty", formatBytes(sample.MemDirtyBytes)},
+			{"RAM Writeback", formatBytes(sample.MemWritebackBytes)},
+			{"RAM Buffers", formatBytes(sample.MemBuffersBytes)},
+			{"RAM Slab", formatBytes(sample.MemSlabBytes)},
+			{"RAM PageTables", formatBytes(sample.MemPageTablesBytes)},
+			{"TCP retrans", formatPerSecond(sample.TCPRetransPerSec)},
+			{"TCP retrans %", formatPercent(sample.TCPRetransPercent)},
+			{"TCP listen overflows", formatPerSecond(sample.TCPListenOverflowsPerSec)},
+			{"TCP listen drops", formatPerSecond(sample.TCPListenDropsPerSec)},
+			{"TCP established", formatCount(sample.TCPEstablished)},
+			{"Disk queue max", formatCount(sample.DiskQueueMax)},
+			{"Disk queue total", formatCount(sample.DiskQueueTotal)},
+			{"Entropy", entropy},
+			{"Zombie processes", formatCount(sample.ZombieProcesses)},
+			{"D-state processes", formatCount(sample.DStateProcesses)},
+		}
+		for rowStart := 0; rowStart < len(pairs); rowStart += 3 {
+			rowStart := rowStart
+			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(7)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					cells := make([]layout.FlexChild, 0, 3)
+					for col := 0; col < 3; col++ {
+						index := rowStart + col
+						if index >= len(pairs) {
+							cells = append(cells, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
+							}))
+							continue
+						}
+						pair := pairs[index]
+						cells = append(cells, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return m.label(gtx, pair[0], 10, colorMuted)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Top: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										return m.label(gtx, pair[1], 12, colorFg)
+									})
+								}),
+							)
+						}))
+					}
+					return layout.Flex{Axis: layout.Horizontal, Gap: gtx.Dp(unit.Dp(12))}.Layout(gtx, cells...)
+				})
+			}))
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	})
+}
+
 func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bool) layout.Dimensions {
 	return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
 		children := []layout.FlexChild{
@@ -1322,6 +1493,7 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 					cell("r_await", 0.9),
 					cell("w_await", 0.9),
 					cell("%util", 0.7),
+					cell("очередь", 0.7),
 					cell("Чтение", 0.9),
 					cell("Запись", 0.9),
 				)
@@ -1365,6 +1537,7 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 						cell(fmt.Sprintf("%.1f", disk.ReadAwaitMs), 0.9, colorMuted, 10),
 						cell(fmt.Sprintf("%.1f", disk.WriteAwaitMs), 0.9, colorMuted, 10),
 						cell(formatPercent(disk.Util), 0.7, utilColor, 10),
+						cell(formatCount(disk.QueueDepth), 0.7, colorFg, 10),
 						cell(formatRate(disk.ReadBytesPerSec), 0.9, colorMuted, 10),
 						cell(formatRate(disk.WriteBytesPerSec), 0.9, colorMuted, 10),
 					)
@@ -1485,6 +1658,9 @@ func (m *monitorApp) layoutDetails(gtx layout.Context) layout.Dimensions {
 		},
 		func(gtx layout.Context) layout.Dimensions {
 			return m.usersCard(gtx, sample, true)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.extraMetricsCard(gtx, sample, true)
 		},
 		func(gtx layout.Context) layout.Dimensions {
 			return m.buffersCard(gtx, historyLen, thresholds)

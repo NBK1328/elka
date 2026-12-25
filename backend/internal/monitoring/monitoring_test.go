@@ -130,7 +130,7 @@ func TestSampleFromRawComputesRatesAndThresholdData(t *testing.T) {
 }
 
 func TestMonitorCollectorCommandCoversCommonMetrics(t *testing.T) {
-	for _, needle := range []string{"/proc/diskstats", "/proc/sys/fs/file-nr", "/proc/net/sockstat", "diskio", "openfiles", "tcpconns", "df -P -i", "who 2>/dev/null", `print "user"`} {
+	for _, needle := range []string{"/proc/diskstats", "/proc/sys/fs/file-nr", "/proc/net/sockstat", "/proc/net/netstat", "/proc/net/snmp", "/proc/pressure", "/proc/sys/kernel/random/entropy_avail", "diskio", "openfiles", "tcpconns", "df -P -i", "who 2>/dev/null", `print "user"`, "ps -eo stat=", `print "memdirty"`, `print "psi"`} {
 		if !strings.Contains(buildCollectorCommand(1), needle) {
 			t.Fatalf("collector command must include %q", needle)
 		}
@@ -221,7 +221,15 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 	current.DiskReadIOPS = 10
 	current.DiskWriteIOPS = 5
 	current.Inodes = []InodeSample{{Mount: "/", Used: 1500, Total: 10000, Percent: 15}}
-	current.DiskIO = []DiskIOMetric{{Device: "sda", ReadIOPS: 10, WriteIOPS: 5, AwaitMs: 12.5, ReadAwaitMs: 15, WriteAwaitMs: 8, Util: 42, ReadBytesPerSec: 2048, WriteBytesPerSec: 1024}}
+	current.DiskIO = []DiskIOMetric{{Device: "sda", QueueDepth: 3, ReadIOPS: 10, WriteIOPS: 5, AwaitMs: 12.5, ReadAwaitMs: 15, WriteAwaitMs: 8, Util: 42, ReadBytesPerSec: 2048, WriteBytesPerSec: 1024}}
+	current.DiskQueueMax, current.DiskQueueTotal = 3, 3
+	current.CPUSystem, current.CPUSoftIRQ, current.CPUSteal = 4.5, 1.5, 0.5
+	current.PSICPU, current.PSIMemory, current.PSIIO, current.PSIMemoryFull, current.PSIIOFull = 12.5, 3.5, 1.25, 2, 8.5
+	current.MemDirtyBytes, current.MemWritebackBytes, current.MemCachedBytes = 1e6, 2e5, 1e9
+	current.MemBuffersBytes, current.MemSlabBytes, current.MemPageTablesBytes = 1e8, 5e8, 2e7
+	current.TCPRetransPerSec, current.TCPRetransPercent = 12.5, 0.75
+	current.TCPListenOverflowsPerSec, current.TCPListenDropsPerSec, current.TCPEstablished = 1.5, 2.5, 35
+	current.EntropyBits, current.ZombieProcesses, current.DStateProcesses = 256, 2, 1
 	current.Interfaces = []InterfaceSample{{Name: "eth0", Rx: 1000, Tx: 500, Errors: 2, Drops: 1}}
 	current.Users = []LoggedUser{{Name: "gatinam", TTY: "pts/0", LoginAt: "2026-12-25 06:12", From: "203.0.113.5"}, {Name: "root", TTY: "tty1", LoginAt: "2026-12-25 05:00"}}
 	snapshot := Snapshot{
@@ -262,13 +270,13 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 	if !strings.Contains(string(html), "line &lt;two&gt;") {
 		t.Fatal("HTML snapshot must escape log content")
 	}
-	for _, needle := range []string{"Disk await", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5"} {
+	for _, needle := range []string{"Disk await", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5", "PSI pressure", "CPU system / softirq / steal", "Disk queue", "TCP retransmits / overflows", "Memory dirty / writeback", "очередь"} {
 		if !strings.Contains(string(html), needle) {
 			t.Fatalf("HTML snapshot is missing %q", needle)
 		}
 	}
 	text, _ := os.ReadFile(files.Text)
-	for _, needle := range []string{"CPU:", "Thresholds", "Disk await", "TCP connections: 42", "Disk iostat", "sda: await 12.5 ms", "Inode usage", "errors 2.0/s, drops 1.0/s", "Active users", "gatinam pts/0 since 2026-12-25 06:12 from 203.0.113.5"} {
+	for _, needle := range []string{"CPU:", "Thresholds", "Disk await", "TCP connections: 42", "Disk iostat", "sda: await 12.5 ms", "Inode usage", "errors 2.0/s, drops 1.0/s", "Active users", "gatinam pts/0 since 2026-12-25 06:12 from 203.0.113.5", "Disk queue: max 3", "PSI (some avg10)", "CPU system/softirq/steal: 4.5% / 1.5% / 0.5%", "Memory detail:", "TCP retrans: 12.5/с (0.8%)", "Entropy: 256 бит, zombies 2, D-state 1"} {
 		if !strings.Contains(string(text), needle) {
 			t.Fatalf("text report is missing %q:\n%s", needle, text)
 		}
@@ -486,5 +494,112 @@ func TestSampleIntervalSelectionClampsAndStoresValue(t *testing.T) {
 	m.setSampleInterval(99999)
 	if got := m.sampleIntervalSeconds(); got != 3600 {
 		t.Fatalf("sampling interval must clamp to 3600s, got %d", got)
+	}
+}
+
+func TestSampleFromRawAdditionalMetrics(t *testing.T) {
+	firstLines := []string{
+		"cpu 1000 400 100 50 10 20 30",
+		"core cpu0 500 200 50",
+		"core cpu1 500 200 50",
+		"load 1.00 0.90 0.80 2/150 1234",
+		"uptime 1000",
+		"memtotal 2048",
+		"memavail 1024",
+		"swaptotal 512",
+		"swapfree 256",
+		"memdirty 100",
+		"memwriteback 50",
+		"memcached 400",
+		"membuffers 20",
+		"memslab 300",
+		"mempagetables 10",
+		"psi cpu 5.5",
+		"psi memory 2.25",
+		"psi io 1.5",
+		"psifull memory 1.0",
+		"psifull io 0.75",
+		"entropy 256",
+		"proczombie 2",
+		"procdstate 1",
+		"netheader Tcp: CurrEstab OutSegs RetransSegs",
+		"netvalues Tcp: 10 1000 5",
+		"netheader TcpExt: ListenOverflows ListenDrops",
+		"netvalues TcpExt: 2 4",
+		"diskio sda 100 1000 100 50 500 50 100 2",
+		"diskio sdb 10 100 10 0 0 0 10 1",
+	}
+	secondLines := []string{
+		"cpu 1100 440 105 60 10 25 35",
+		"core cpu0 550 220 52",
+		"core cpu1 550 220 55",
+		"load 1.10 0.95 0.82 3/155 1235",
+		"uptime 1001",
+		"memtotal 2048",
+		"memavail 1024",
+		"swaptotal 512",
+		"swapfree 256",
+		"memdirty 200",
+		"memwriteback 80",
+		"memcached 500",
+		"membuffers 30",
+		"memslab 350",
+		"mempagetables 15",
+		"psi cpu 6.5",
+		"psi memory 3.25",
+		"psi io 2.5",
+		"psifull memory 1.5",
+		"psifull io 1.25",
+		"entropy 300",
+		"proczombie 4",
+		"procdstate 2",
+		"netheader Tcp: CurrEstab OutSegs RetransSegs",
+		"netvalues Tcp: 12 2000 15",
+		"netheader TcpExt: ListenOverflows ListenDrops",
+		"netvalues TcpExt: 5 9",
+		"diskio sda 110 1100 120 60 600 70 250 7",
+		"diskio sdb 10 100 10 0 0 0 10 3",
+	}
+	prev := parseRawSample(firstLines)
+	cur := parseRawSample(secondLines)
+	sample, ok := sampleFromRaw(cur, prev, true)
+	if !ok {
+		t.Fatal("expected a sample")
+	}
+	if sample.CPUSystem != 10 || sample.CPUSoftIRQ != 5 || sample.CPUSteal != 5 {
+		t.Fatalf("unexpected cpu details: system=%v softirq=%v steal=%v", sample.CPUSystem, sample.CPUSoftIRQ, sample.CPUSteal)
+	}
+	if sample.PSICPU != 6.5 || sample.PSIMemory != 3.25 || sample.PSIIO != 2.5 || sample.PSIMemoryFull != 1.5 || sample.PSIIOFull != 1.25 {
+		t.Fatalf("unexpected PSI: %+v", sample)
+	}
+	if sample.MemDirtyBytes != 200*1024 || sample.MemWritebackBytes != 80*1024 || sample.MemCachedBytes != 500*1024 ||
+		sample.MemBuffersBytes != 30*1024 || sample.MemSlabBytes != 350*1024 || sample.MemPageTablesBytes != 15*1024 {
+		t.Fatalf("unexpected memory details: dirty=%v writeback=%v cached=%v buffers=%v slab=%v pagetables=%v",
+			sample.MemDirtyBytes, sample.MemWritebackBytes, sample.MemCachedBytes, sample.MemBuffersBytes, sample.MemSlabBytes, sample.MemPageTablesBytes)
+	}
+	if sample.TCPRetransPerSec != 10 || sample.TCPRetransPercent != 1 || sample.TCPListenOverflowsPerSec != 3 || sample.TCPListenDropsPerSec != 5 || sample.TCPEstablished != 12 {
+		t.Fatalf("unexpected TCP stats: retrans=%v pct=%v overflows=%v drops=%v estab=%v",
+			sample.TCPRetransPerSec, sample.TCPRetransPercent, sample.TCPListenOverflowsPerSec, sample.TCPListenDropsPerSec, sample.TCPEstablished)
+	}
+	if sample.DiskQueueMax != 7 || sample.DiskQueueTotal != 10 {
+		t.Fatalf("unexpected disk queue: max=%v total=%v", sample.DiskQueueMax, sample.DiskQueueTotal)
+	}
+	if len(sample.DiskIO) != 2 {
+		t.Fatalf("expected two devices with queue data, got %+v", sample.DiskIO)
+	}
+	foundSDA := false
+	for _, disk := range sample.DiskIO {
+		if disk.Device == "sda" && disk.QueueDepth != 7 {
+			t.Fatalf("unexpected sda queue depth: %+v", disk)
+		}
+		if disk.Device == "sda" {
+			foundSDA = true
+		}
+	}
+	if !foundSDA {
+		t.Fatal("sda missing from disk IO metrics")
+	}
+	if sample.EntropyBits != 300 || sample.ZombieProcesses != 4 || sample.DStateProcesses != 2 {
+		t.Fatalf("unexpected extras: entropy=%v zombies=%v dstate=%v", sample.EntropyBits, sample.ZombieProcesses, sample.DStateProcesses)
 	}
 }

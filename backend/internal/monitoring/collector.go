@@ -26,7 +26,7 @@ FILENAME ~ /\/proc\/stat$/ {
         total = 0
         for (i = 2; i <= 9 && i <= NF; i++) total += $i
         busy = total - $5 - $6
-        print "cpu", total, busy, $6
+        print "cpu", total, busy, $6, $4, $7, $8, $9
         next
     }
     if ($1 ~ /^cpu[0-9]+$/) {
@@ -44,6 +44,12 @@ FILENAME ~ /\/proc\/meminfo$/ {
     if ($1 == "MemAvailable:") print "memavail", $2
     if ($1 == "SwapTotal:") print "swaptotal", $2
     if ($1 == "SwapFree:") print "swapfree", $2
+    if ($1 == "Dirty:") print "memdirty", $2
+    if ($1 == "Writeback:") print "memwriteback", $2
+    if ($1 == "Cached:") print "memcached", $2
+    if ($1 == "Buffers:") print "membuffers", $2
+    if ($1 == "Slab:") print "memslab", $2
+    if ($1 == "PageTables:") print "mempagetables", $2
 }
 FILENAME ~ /\/proc\/net\/dev$/ {
     if ($0 ~ /:/) {
@@ -56,12 +62,36 @@ FILENAME ~ /\/proc\/net\/dev$/ {
 }
 FILENAME ~ /\/proc\/diskstats$/ {
     if ($3 ~ /^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/) {
-        print "diskio", $3, $4, $6, $7, $8, $10, $11, $13
+        print "diskio", $3, $4, $6, $7, $8, $10, $11, $13, $12
     }
 }
 FILENAME ~ /\/proc\/sys\/fs\/file-nr$/ { print "openfiles", $1 }
 FILENAME ~ /\/proc\/net\/sockstat$/ { if ($1 == "TCP:") print "tcpconns", $3 }
-' /proc/stat /proc/loadavg /proc/uptime /proc/meminfo /proc/net/dev /proc/diskstats /proc/sys/fs/file-nr /proc/net/sockstat
+FILENAME ~ /\/proc\/sys\/kernel\/random\/entropy_avail$/ { print "entropy", $1 }
+' /proc/stat /proc/loadavg /proc/uptime /proc/meminfo /proc/net/dev /proc/diskstats /proc/sys/fs/file-nr /proc/net/sockstat /proc/sys/kernel/random/entropy_avail
+awk '
+FILENAME ~ /\/proc\/pressure\/(cpu|memory|io)$/ {
+    resource = FILENAME
+    sub(/^.*\//, "", resource)
+    for (i = 2; i <= NF; i++) {
+        split($i, kv, "=")
+        if (kv[1] == "avg10") {
+            if ($1 == "some") print "psi", resource, kv[2]
+            if ($1 == "full") print "psifull", resource, kv[2]
+        }
+    }
+}' /proc/pressure/* 2>/dev/null
+awk '
+/^TcpExt:/ || /^Tcp:/ {
+    key = $1
+    if (!(key in seen)) {
+        seen[key] = 1
+        print "netheader", $0
+    } else {
+        print "netvalues", $0
+    }
+}' /proc/net/netstat /proc/net/snmp
+ps -eo stat= 2>/dev/null | awk '{ if ($1 ~ /^Z/) z++; else if ($1 ~ /^D/) d++ } END { print "proczombie", z+0; print "procdstate", d+0 }'
 df -P -k 2>/dev/null | awk 'NR > 1 {
     pct = $5
     gsub(/%/, "", pct)
@@ -129,6 +159,7 @@ type LoggedUser struct {
 
 type DiskIOMetric struct {
 	Device           string  `json:"device"`
+	QueueDepth       float64 `json:"queueDepth"`
 	ReadIOPS         float64 `json:"readIops"`
 	WriteIOPS        float64 `json:"writeIops"`
 	ReadAwaitMs      float64 `json:"readAwaitMs"`
@@ -142,40 +173,64 @@ type DiskIOMetric struct {
 // Sample is one parsed point of the time series. Unknown values keep -1, the same convention the
 // existing sidebar metrics use, so the UI can show a dash instead of a plausible zero.
 type Sample struct {
-	Timestamp        int64             `json:"timestamp"`
-	CPU              float64           `json:"cpu"`
-	IOWait           float64           `json:"ioWait"`
-	Load1            float64           `json:"load1"`
-	Load5            float64           `json:"load5"`
-	Load15           float64           `json:"load15"`
-	Memory           float64           `json:"memory"`
-	Swap             float64           `json:"swap"`
-	Disk             float64           `json:"disk"`
-	NetworkIn        float64           `json:"networkIn"`
-	NetworkOut       float64           `json:"networkOut"`
-	Uptime           float64           `json:"uptime"`
-	ProcessesRunning float64           `json:"processesRunning"`
-	ProcessesTotal   float64           `json:"processesTotal"`
-	Cores            int               `json:"cores"`
-	MemTotalBytes    float64           `json:"memTotalBytes"`
-	SwapTotalBytes   float64           `json:"swapTotalBytes"`
-	NetworkErrors    float64           `json:"networkErrors"`
-	NetworkDrops     float64           `json:"networkDrops"`
-	OpenFiles        float64           `json:"openFiles"`
-	TCPConnections   float64           `json:"tcpConnections"`
-	DiskReadBps      float64           `json:"diskReadBps"`
-	DiskWriteBps     float64           `json:"diskWriteBps"`
-	DiskReadIOPS     float64           `json:"diskReadIops"`
-	DiskWriteIOPS    float64           `json:"diskWriteIops"`
-	DiskAwaitMax     float64           `json:"diskAwaitMax"`
-	DiskAwaitAvg     float64           `json:"diskAwaitAvg"`
-	DiskUtil         float64           `json:"diskUtil"`
-	PerCore          []CoreSample      `json:"perCore,omitempty"`
-	Interfaces       []InterfaceSample `json:"interfaces,omitempty"`
-	Disks            []DiskSample      `json:"disks,omitempty"`
-	Inodes           []InodeSample     `json:"inodes,omitempty"`
-	DiskIO           []DiskIOMetric    `json:"diskIo,omitempty"`
-	Users            []LoggedUser      `json:"users,omitempty"`
+	Timestamp                int64             `json:"timestamp"`
+	CPU                      float64           `json:"cpu"`
+	IOWait                   float64           `json:"ioWait"`
+	Load1                    float64           `json:"load1"`
+	Load5                    float64           `json:"load5"`
+	Load15                   float64           `json:"load15"`
+	Memory                   float64           `json:"memory"`
+	Swap                     float64           `json:"swap"`
+	Disk                     float64           `json:"disk"`
+	NetworkIn                float64           `json:"networkIn"`
+	NetworkOut               float64           `json:"networkOut"`
+	Uptime                   float64           `json:"uptime"`
+	ProcessesRunning         float64           `json:"processesRunning"`
+	ProcessesTotal           float64           `json:"processesTotal"`
+	Cores                    int               `json:"cores"`
+	MemTotalBytes            float64           `json:"memTotalBytes"`
+	SwapTotalBytes           float64           `json:"swapTotalBytes"`
+	NetworkErrors            float64           `json:"networkErrors"`
+	NetworkDrops             float64           `json:"networkDrops"`
+	OpenFiles                float64           `json:"openFiles"`
+	TCPConnections           float64           `json:"tcpConnections"`
+	DiskReadBps              float64           `json:"diskReadBps"`
+	DiskWriteBps             float64           `json:"diskWriteBps"`
+	DiskReadIOPS             float64           `json:"diskReadIops"`
+	DiskWriteIOPS            float64           `json:"diskWriteIops"`
+	DiskAwaitMax             float64           `json:"diskAwaitMax"`
+	DiskAwaitAvg             float64           `json:"diskAwaitAvg"`
+	DiskUtil                 float64           `json:"diskUtil"`
+	DiskQueueMax             float64           `json:"diskQueueMax"`
+	DiskQueueTotal           float64           `json:"diskQueueTotal"`
+	CPUSystem                float64           `json:"cpuSystem"`
+	CPUSoftIRQ               float64           `json:"cpuSoftIrq"`
+	CPUSteal                 float64           `json:"cpuSteal"`
+	PSICPU                   float64           `json:"psiCpu"`
+	PSIMemory                float64           `json:"psiMemory"`
+	PSIIO                    float64           `json:"psiIo"`
+	PSIMemoryFull            float64           `json:"psiMemoryFull"`
+	PSIIOFull                float64           `json:"psiIoFull"`
+	MemDirtyBytes            float64           `json:"memDirtyBytes"`
+	MemWritebackBytes        float64           `json:"memWritebackBytes"`
+	MemCachedBytes           float64           `json:"memCachedBytes"`
+	MemBuffersBytes          float64           `json:"memBuffersBytes"`
+	MemSlabBytes             float64           `json:"memSlabBytes"`
+	MemPageTablesBytes       float64           `json:"memPageTablesBytes"`
+	TCPRetransPerSec         float64           `json:"tcpRetransPerSec"`
+	TCPRetransPercent        float64           `json:"tcpRetransPercent"`
+	TCPListenOverflowsPerSec float64           `json:"tcpListenOverflowsPerSec"`
+	TCPListenDropsPerSec     float64           `json:"tcpListenDropsPerSec"`
+	TCPEstablished           float64           `json:"tcpEstablished"`
+	EntropyBits              float64           `json:"entropyBits"`
+	ZombieProcesses          float64           `json:"zombieProcesses"`
+	DStateProcesses          float64           `json:"dStateProcesses"`
+	PerCore                  []CoreSample      `json:"perCore,omitempty"`
+	Interfaces               []InterfaceSample `json:"interfaces,omitempty"`
+	Disks                    []DiskSample      `json:"disks,omitempty"`
+	Inodes                   []InodeSample     `json:"inodes,omitempty"`
+	DiskIO                   []DiskIOMetric    `json:"diskIo,omitempty"`
+	Users                    []LoggedUser      `json:"users,omitempty"`
 }
 
 func emptySample() Sample {
@@ -184,16 +239,25 @@ func emptySample() Sample {
 		NetworkIn: -1, NetworkOut: -1, Uptime: -1, ProcessesRunning: -1, ProcessesTotal: -1,
 		NetworkErrors: -1, NetworkDrops: -1, OpenFiles: -1, TCPConnections: -1,
 		DiskReadBps: -1, DiskWriteBps: -1, DiskReadIOPS: -1, DiskWriteIOPS: -1,
-		DiskAwaitMax: -1, DiskAwaitAvg: -1, DiskUtil: -1,
+		DiskAwaitMax: -1, DiskAwaitAvg: -1, DiskUtil: -1, DiskQueueMax: -1, DiskQueueTotal: -1,
+		CPUSystem: -1, CPUSoftIRQ: -1, CPUSteal: -1,
+		PSICPU: -1, PSIMemory: -1, PSIIO: -1, PSIMemoryFull: -1, PSIIOFull: -1,
+		MemDirtyBytes: -1, MemWritebackBytes: -1, MemCachedBytes: -1, MemBuffersBytes: -1, MemSlabBytes: -1, MemPageTablesBytes: -1,
+		TCPRetransPerSec: -1, TCPRetransPercent: -1, TCPListenOverflowsPerSec: -1, TCPListenDropsPerSec: -1, TCPEstablished: -1,
+		EntropyBits: -1, ZombieProcesses: -1, DStateProcesses: -1,
 	}
 	return s
 }
 
 type rawCPU struct {
-	name   string
-	total  float64
-	busy   float64
-	ioWait float64
+	name    string
+	total   float64
+	busy    float64
+	ioWait  float64
+	system  float64
+	irq     float64
+	softirq float64
+	steal   float64
 }
 
 type rawDisk struct {
@@ -225,41 +289,84 @@ type rawDiskIO struct {
 	sectorsWritten float64
 	timeWriteMs    float64
 	timeIOMs       float64
+	inProgress     float64
+}
+
+type tcpRawStats struct {
+	retransSegs     float64
+	outSegs         float64
+	currEstab       float64
+	listenOverflows float64
+	listenDrops     float64
+	hasRetrans      bool
+	hasOut          bool
+	hasCurrEstab    bool
+	hasOverflows    bool
+	hasDrops        bool
 }
 
 type rawSample struct {
-	cpu        *rawCPU
-	perCore    []rawCPU
-	load1      float64
-	load5      float64
-	load15     float64
-	running    float64
-	processes  float64
-	uptime     float64
-	memTotal   float64
-	memAvail   float64
-	swapTotal  float64
-	swapFree   float64
-	interfaces map[string]rawInterface
-	disks      []rawDisk
-	inodes     []rawInode
-	diskIO     []rawDiskIO
-	users      []LoggedUser
-	openFiles  float64
-	tcpConns   float64
+	cpu           *rawCPU
+	perCore       []rawCPU
+	load1         float64
+	load5         float64
+	load15        float64
+	running       float64
+	processes     float64
+	uptime        float64
+	memTotal      float64
+	memAvail      float64
+	swapTotal     float64
+	swapFree      float64
+	interfaces    map[string]rawInterface
+	disks         []rawDisk
+	inodes        []rawInode
+	diskIO        []rawDiskIO
+	users         []LoggedUser
+	psi           map[string]float64
+	memDirty      float64
+	memWriteback  float64
+	memCached     float64
+	memBuffers    float64
+	memSlab       float64
+	memPageTables float64
+	entropy       float64
+	procZombie    float64
+	procDState    float64
+	tcpStats      tcpRawStats
+	openFiles     float64
+	tcpConns      float64
 
-	hasLoad      bool
-	hasUptime    bool
-	hasMem       bool
-	hasSwap      bool
-	hasNet       bool
-	hasOpenFiles bool
-	hasTCP       bool
+	hasLoad       bool
+	hasUptime     bool
+	hasMem        bool
+	hasMemDetails bool
+	hasSwap       bool
+	hasNet        bool
+	hasOpenFiles  bool
+	hasTCP        bool
+	hasEntropy    bool
+	hasProcStates bool
 }
 
 func parseRawSample(lines []string) rawSample {
-	raw := rawSample{interfaces: make(map[string]rawInterface)}
+	raw := rawSample{interfaces: make(map[string]rawInterface), psi: make(map[string]float64)}
+	netHeaders := make(map[string][]string)
 	for _, line := range lines {
+		if strings.HasPrefix(line, "netheader ") {
+			fields := strings.Fields(strings.TrimPrefix(line, "netheader "))
+			if len(fields) > 0 {
+				netHeaders[fields[0]] = fields[1:]
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "netvalues ") {
+			fields := strings.Fields(strings.TrimPrefix(line, "netvalues "))
+			if len(fields) > 0 {
+				applyTCPStats(&raw, netHeaders[fields[0]], fields[1:])
+			}
+			continue
+		}
 		if strings.HasPrefix(line, "user ") {
 			if user, ok := parseLoggedUser(strings.TrimPrefix(line, "user ")); ok {
 				raw.users = append(raw.users, user)
@@ -273,7 +380,14 @@ func parseRawSample(lines []string) rawSample {
 		switch fields[0] {
 		case "cpu":
 			if len(fields) >= 4 {
-				raw.cpu = &rawCPU{name: "cpu", total: parseFloat(fields[1]), busy: parseFloat(fields[2]), ioWait: parseFloat(fields[3])}
+				cpu := &rawCPU{name: "cpu", total: parseFloat(fields[1]), busy: parseFloat(fields[2]), ioWait: parseFloat(fields[3])}
+				if len(fields) >= 8 {
+					cpu.system = parseFloat(fields[4])
+					cpu.irq = parseFloat(fields[5])
+					cpu.softirq = parseFloat(fields[6])
+					cpu.steal = parseFloat(fields[7])
+				}
+				raw.cpu = cpu
 			}
 		case "core":
 			if len(fields) >= 5 {
@@ -306,6 +420,47 @@ func parseRawSample(lines []string) rawSample {
 		case "swapfree":
 			raw.swapFree = parseFloat(fieldAt(fields, 1)) * 1024
 			raw.hasSwap = raw.swapTotal > 0
+		case "memdirty":
+			raw.memDirty = parseFloat(fieldAt(fields, 1)) * 1024
+			raw.hasMemDetails = true
+		case "memwriteback":
+			raw.memWriteback = parseFloat(fieldAt(fields, 1)) * 1024
+			raw.hasMemDetails = true
+		case "memcached":
+			raw.memCached = parseFloat(fieldAt(fields, 1)) * 1024
+			raw.hasMemDetails = true
+		case "membuffers":
+			raw.memBuffers = parseFloat(fieldAt(fields, 1)) * 1024
+			raw.hasMemDetails = true
+		case "memslab":
+			raw.memSlab = parseFloat(fieldAt(fields, 1)) * 1024
+			raw.hasMemDetails = true
+		case "mempagetables":
+			raw.memPageTables = parseFloat(fieldAt(fields, 1)) * 1024
+			raw.hasMemDetails = true
+		case "psi", "psifull":
+			if len(fields) >= 3 {
+				key := fields[1]
+				if fields[0] == "psifull" {
+					key += "_full"
+				}
+				raw.psi[key] = parseFloat(fields[2])
+			}
+		case "entropy":
+			if len(fields) >= 2 {
+				raw.entropy = parseFloat(fields[1])
+				raw.hasEntropy = true
+			}
+		case "proczombie":
+			if len(fields) >= 2 {
+				raw.procZombie = parseFloat(fields[1])
+				raw.hasProcStates = true
+			}
+		case "procdstate":
+			if len(fields) >= 2 {
+				raw.procDState = parseFloat(fields[1])
+				raw.hasProcStates = true
+			}
 		case "net":
 			if len(fields) >= 4 {
 				iface := rawInterface{rx: parseFloat(fields[2]), tx: parseFloat(fields[3])}
@@ -340,7 +495,7 @@ func parseRawSample(lines []string) rawSample {
 			}
 		case "diskio":
 			if len(fields) >= 9 {
-				raw.diskIO = append(raw.diskIO, rawDiskIO{
+				device := rawDiskIO{
 					device:         fields[1],
 					reads:          parseFloat(fields[2]),
 					sectorsRead:    parseFloat(fields[3]),
@@ -349,7 +504,11 @@ func parseRawSample(lines []string) rawSample {
 					sectorsWritten: parseFloat(fields[6]),
 					timeWriteMs:    parseFloat(fields[7]),
 					timeIOMs:       parseFloat(fields[8]),
-				})
+				}
+				if len(fields) >= 10 {
+					device.inProgress = parseFloat(fields[9])
+				}
+				raw.diskIO = append(raw.diskIO, device)
 			}
 		case "openfiles":
 			if len(fields) >= 2 {
@@ -367,6 +526,32 @@ func parseRawSample(lines []string) rawSample {
 }
 
 // sampleFromRaw converts two raw counter snapshots into rates and percentages.
+func applyTCPStats(raw *rawSample, header, values []string) {
+	for index, name := range header {
+		if index >= len(values) {
+			break
+		}
+		value := parseFloat(values[index])
+		switch name {
+		case "RetransSegs":
+			raw.tcpStats.retransSegs = value
+			raw.tcpStats.hasRetrans = true
+		case "OutSegs":
+			raw.tcpStats.outSegs = value
+			raw.tcpStats.hasOut = true
+		case "CurrEstab":
+			raw.tcpStats.currEstab = value
+			raw.tcpStats.hasCurrEstab = true
+		case "ListenOverflows":
+			raw.tcpStats.listenOverflows = value
+			raw.tcpStats.hasOverflows = true
+		case "ListenDrops":
+			raw.tcpStats.listenDrops = value
+			raw.tcpStats.hasDrops = true
+		}
+	}
+}
+
 func parseLoggedUser(line string) (LoggedUser, bool) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -405,9 +590,15 @@ func sampleFromRaw(current, previous rawSample, hasPrevious bool) (Sample, bool)
 		if delta := current.cpu.total - previous.cpu.total; delta > 0 {
 			s.CPU = percentage(current.cpu.busy-previous.cpu.busy, delta)
 			s.IOWait = percentage(current.cpu.ioWait-previous.cpu.ioWait, delta)
+			s.CPUSystem = percentage(nonNegative(current.cpu.system-previous.cpu.system), delta)
+			s.CPUSoftIRQ = percentage(nonNegative(current.cpu.softirq-previous.cpu.softirq), delta)
+			s.CPUSteal = percentage(nonNegative(current.cpu.steal-previous.cpu.steal), delta)
 		} else {
 			s.CPU = 0
 			s.IOWait = 0
+			s.CPUSystem = 0
+			s.CPUSoftIRQ = 0
+			s.CPUSteal = 0
 		}
 	} else {
 		return Sample{}, false
@@ -430,6 +621,36 @@ func sampleFromRaw(current, previous rawSample, hasPrevious bool) (Sample, bool)
 	if current.hasSwap && current.swapTotal > 0 {
 		s.Swap = percentage(current.swapTotal-current.swapFree, current.swapTotal)
 		s.SwapTotalBytes = current.swapTotal
+	}
+	if current.hasMemDetails {
+		s.MemDirtyBytes = current.memDirty
+		s.MemWritebackBytes = current.memWriteback
+		s.MemCachedBytes = current.memCached
+		s.MemBuffersBytes = current.memBuffers
+		s.MemSlabBytes = current.memSlab
+		s.MemPageTablesBytes = current.memPageTables
+	}
+	if value, ok := current.psi["cpu"]; ok {
+		s.PSICPU = clampPercent(value)
+	}
+	if value, ok := current.psi["memory"]; ok {
+		s.PSIMemory = clampPercent(value)
+	}
+	if value, ok := current.psi["io"]; ok {
+		s.PSIIO = clampPercent(value)
+	}
+	if value, ok := current.psi["memory_full"]; ok {
+		s.PSIMemoryFull = clampPercent(value)
+	}
+	if value, ok := current.psi["io_full"]; ok {
+		s.PSIIOFull = clampPercent(value)
+	}
+	if current.hasEntropy {
+		s.EntropyBits = current.entropy
+	}
+	if current.hasProcStates {
+		s.ZombieProcesses = current.procZombie
+		s.DStateProcesses = current.procDState
 	}
 
 	s.PerCore = make([]CoreSample, 0, len(current.perCore))
@@ -529,6 +750,31 @@ func sampleFromRaw(current, previous rawSample, hasPrevious bool) (Sample, bool)
 	if current.hasTCP {
 		s.TCPConnections = current.tcpConns
 	}
+	if current.tcpStats.hasCurrEstab {
+		s.TCPEstablished = current.tcpStats.currEstab
+	}
+	if hasPrevious && current.hasUptime && previous.hasUptime {
+		if seconds := current.uptime - previous.uptime; seconds > 0 {
+			if current.tcpStats.hasRetrans && previous.tcpStats.hasRetrans {
+				retrans := nonNegative(current.tcpStats.retransSegs - previous.tcpStats.retransSegs)
+				s.TCPRetransPerSec = retrans / seconds
+				if current.tcpStats.hasOut && previous.tcpStats.hasOut {
+					out := nonNegative(current.tcpStats.outSegs - previous.tcpStats.outSegs)
+					if out > 0 {
+						s.TCPRetransPercent = clampPercent(retrans / out * 100)
+					} else if retrans == 0 {
+						s.TCPRetransPercent = 0
+					}
+				}
+			}
+			if current.tcpStats.hasOverflows && previous.tcpStats.hasOverflows {
+				s.TCPListenOverflowsPerSec = nonNegative(current.tcpStats.listenOverflows-previous.tcpStats.listenOverflows) / seconds
+			}
+			if current.tcpStats.hasDrops && previous.tcpStats.hasDrops {
+				s.TCPListenDropsPerSec = nonNegative(current.tcpStats.listenDrops-previous.tcpStats.listenDrops) / seconds
+			}
+		}
+	}
 	if len(current.diskIO) > 0 {
 		previousByDevice := make(map[string]rawDiskIO, len(previous.diskIO))
 		for _, device := range previous.diskIO {
@@ -543,6 +789,7 @@ func sampleFromRaw(current, previous rawSample, hasPrevious bool) (Sample, bool)
 		diskIO := make([]DiskIOMetric, 0, len(current.diskIO))
 		totalRead, totalWrite, totalReadBps, totalWriteBps := 0.0, 0.0, 0.0, 0.0
 		maxAwait, sumAwait, awaitCount, maxUtil := 0.0, 0.0, 0, 0.0
+		maxQueue, totalQueue := 0.0, 0.0
 		for _, currentDevice := range current.diskIO {
 			previousDevice, ok := previousByDevice[currentDevice.device]
 			if !ok {
@@ -557,6 +804,7 @@ func sampleFromRaw(current, previous rawSample, hasPrevious bool) (Sample, bool)
 			dIOMs := nonNegative(currentDevice.timeIOMs - previousDevice.timeIOMs)
 			metric := DiskIOMetric{
 				Device:           currentDevice.device,
+				QueueDepth:       currentDevice.inProgress,
 				ReadIOPS:         dReads / seconds,
 				WriteIOPS:        dWrites / seconds,
 				ReadBytesPerSec:  dSectorsRead * 512 / seconds,
@@ -584,6 +832,10 @@ func sampleFromRaw(current, previous rawSample, hasPrevious bool) (Sample, bool)
 			if metric.Util > maxUtil {
 				maxUtil = metric.Util
 			}
+			totalQueue += metric.QueueDepth
+			if metric.QueueDepth > maxQueue {
+				maxQueue = metric.QueueDepth
+			}
 			sumAwait += metric.AwaitMs
 			awaitCount++
 		}
@@ -593,15 +845,19 @@ func sampleFromRaw(current, previous rawSample, hasPrevious bool) (Sample, bool)
 			}
 			return diskIO[i].Util > diskIO[j].Util
 		})
-		s.DiskIO = diskIO
-		s.DiskReadIOPS = totalRead
-		s.DiskWriteIOPS = totalWrite
-		s.DiskReadBps = totalReadBps
-		s.DiskWriteBps = totalWriteBps
-		if awaitCount > 0 {
-			s.DiskAwaitMax = maxAwait
-			s.DiskAwaitAvg = sumAwait / float64(awaitCount)
-			s.DiskUtil = maxUtil
+		if len(diskIO) > 0 {
+			s.DiskIO = diskIO
+			s.DiskReadIOPS = totalRead
+			s.DiskWriteIOPS = totalWrite
+			s.DiskReadBps = totalReadBps
+			s.DiskWriteBps = totalWriteBps
+			s.DiskQueueMax = maxQueue
+			s.DiskQueueTotal = totalQueue
+			if awaitCount > 0 {
+				s.DiskAwaitMax = maxAwait
+				s.DiskAwaitAvg = sumAwait / float64(awaitCount)
+				s.DiskUtil = maxUtil
+			}
 		}
 	}
 	return s, true

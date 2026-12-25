@@ -129,6 +129,30 @@ func formatRate(value float64) string {
 	return formatBytes(value) + "/с"
 }
 
+func formatPerSecond(value float64) string {
+	if value < 0 {
+		return "—"
+	}
+	if value >= 100 {
+		return fmt.Sprintf("%.0f/с", value)
+	}
+	return fmt.Sprintf("%.1f/с", value)
+}
+
+func formatCount(value float64) string {
+	if value < 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.0f", value)
+}
+
+func formatEntropy(value float64) string {
+	if value < 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.0f бит", value)
+}
+
 func formatUptime(seconds float64) string {
 	if seconds < 0 {
 		return "—"
@@ -184,6 +208,15 @@ func renderTextSnapshot(snapshot Snapshot) string {
 		fmt.Fprintf(&b, "Disk await: max %.1f ms, avg %.1f ms\n", s.DiskAwaitMax, s.DiskAwaitAvg)
 		fmt.Fprintf(&b, "Disk throughput: read %s, write %s\n", formatRate(s.DiskReadBps), formatRate(s.DiskWriteBps))
 		fmt.Fprintf(&b, "Disk IOPS: read %.1f, write %.1f\n", s.DiskReadIOPS, s.DiskWriteIOPS)
+		fmt.Fprintf(&b, "Disk queue: max %s, total %s\n", formatCount(s.DiskQueueMax), formatCount(s.DiskQueueTotal))
+		fmt.Fprintf(&b, "CPU system/softirq/steal: %s / %s / %s\n", formatPercent(s.CPUSystem), formatPercent(s.CPUSoftIRQ), formatPercent(s.CPUSteal))
+		fmt.Fprintf(&b, "PSI (some avg10): CPU %s, memory %s, IO %s; full memory %s, IO %s\n",
+			formatPercent(s.PSICPU), formatPercent(s.PSIMemory), formatPercent(s.PSIIO), formatPercent(s.PSIMemoryFull), formatPercent(s.PSIIOFull))
+		fmt.Fprintf(&b, "Memory detail: dirty %s, writeback %s, cached %s, buffers %s, slab %s, pagetables %s\n",
+			formatBytes(s.MemDirtyBytes), formatBytes(s.MemWritebackBytes), formatBytes(s.MemCachedBytes), formatBytes(s.MemBuffersBytes), formatBytes(s.MemSlabBytes), formatBytes(s.MemPageTablesBytes))
+		fmt.Fprintf(&b, "TCP retrans: %s (%s), listen overflows %s, drops %s, established %s\n",
+			formatPerSecond(s.TCPRetransPerSec), formatPercent(s.TCPRetransPercent), formatPerSecond(s.TCPListenOverflowsPerSec), formatPerSecond(s.TCPListenDropsPerSec), formatCount(s.TCPEstablished))
+		fmt.Fprintf(&b, "Entropy: %s, zombies %s, D-state %s\n", formatEntropy(s.EntropyBits), formatCount(s.ZombieProcesses), formatCount(s.DStateProcesses))
 		fmt.Fprintf(&b, "Users: %d active session(s)\n", len(s.Users))
 		fmt.Fprintf(&b, "Processes: %.0f running / %.0f total\n", s.ProcessesRunning, s.ProcessesTotal)
 		fmt.Fprintf(&b, "Uptime: %s\n", formatUptime(s.Uptime))
@@ -225,6 +258,22 @@ func renderTextSnapshot(snapshot Snapshot) string {
 		writeSummary("DiskWriteIOPS", func(s Sample) float64 { return s.DiskWriteIOPS }, func(v float64) string { return fmt.Sprintf("%.1f", v) })
 		writeSummary("TCPConnections", func(s Sample) float64 { return s.TCPConnections }, func(v float64) string { return fmt.Sprintf("%.0f", v) })
 		writeSummary("OpenFiles", func(s Sample) float64 { return s.OpenFiles }, func(v float64) string { return fmt.Sprintf("%.0f", v) })
+		writeSummary("PSICPU", func(s Sample) float64 { return s.PSICPU }, formatPercent)
+		writeSummary("PSIMemory", func(s Sample) float64 { return s.PSIMemory }, formatPercent)
+		writeSummary("PSIIO", func(s Sample) float64 { return s.PSIIO }, formatPercent)
+		writeSummary("CPUSystem", func(s Sample) float64 { return s.CPUSystem }, formatPercent)
+		writeSummary("CPUSoftIRQ", func(s Sample) float64 { return s.CPUSoftIRQ }, formatPercent)
+		writeSummary("CPUSteal", func(s Sample) float64 { return s.CPUSteal }, formatPercent)
+		writeSummary("MemDirty", func(s Sample) float64 { return s.MemDirtyBytes }, formatBytes)
+		writeSummary("MemWriteback", func(s Sample) float64 { return s.MemWritebackBytes }, formatBytes)
+		writeSummary("MemCached", func(s Sample) float64 { return s.MemCachedBytes }, formatBytes)
+		writeSummary("TCPRetrans", func(s Sample) float64 { return s.TCPRetransPerSec }, formatPerSecond)
+		writeSummary("TCPRetransPercent", func(s Sample) float64 { return s.TCPRetransPercent }, formatPercent)
+		writeSummary("TCPListenOverflows", func(s Sample) float64 { return s.TCPListenOverflowsPerSec }, formatPerSecond)
+		writeSummary("DiskQueueMax", func(s Sample) float64 { return s.DiskQueueMax }, formatCount)
+		writeSummary("Entropy", func(s Sample) float64 { return s.EntropyBits }, formatEntropy)
+		writeSummary("Zombies", func(s Sample) float64 { return s.ZombieProcesses }, formatCount)
+		writeSummary("DState", func(s Sample) float64 { return s.DStateProcesses }, formatCount)
 	}
 
 	if len(snapshot.PerCore) > 0 {
@@ -248,8 +297,8 @@ func renderTextSnapshot(snapshot Snapshot) string {
 	if snapshot.Current != nil && len(snapshot.Current.DiskIO) > 0 {
 		b.WriteString("\n=== Disk iostat (latest) ===\n")
 		for _, disk := range snapshot.Current.DiskIO {
-			fmt.Fprintf(&b, "%s: await %.1f ms (r %.1f / w %.1f), r/s %.1f, w/s %.1f, %%util %.0f, read %s, write %s\n",
-				disk.Device, disk.AwaitMs, disk.ReadAwaitMs, disk.WriteAwaitMs, disk.ReadIOPS, disk.WriteIOPS, disk.Util,
+			fmt.Fprintf(&b, "%s: await %.1f ms (r %.1f / w %.1f), r/s %.1f, w/s %.1f, %%util %.0f, queue %.0f, read %s, write %s\n",
+				disk.Device, disk.AwaitMs, disk.ReadAwaitMs, disk.WriteAwaitMs, disk.ReadIOPS, disk.WriteIOPS, disk.Util, disk.QueueDepth,
 				formatRate(disk.ReadBytesPerSec), formatRate(disk.WriteBytesPerSec))
 		}
 	}
@@ -344,6 +393,15 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 			{"Disk await", fmt.Sprintf("макс %.1f мс / сред. %.1f мс", s.DiskAwaitMax, s.DiskAwaitAvg)},
 			{"Disk throughput", fmt.Sprintf("чтение %s, запись %s", formatRate(s.DiskReadBps), formatRate(s.DiskWriteBps))},
 			{"Disk IOPS", fmt.Sprintf("чтение %.1f, запись %.1f", s.DiskReadIOPS, s.DiskWriteIOPS)},
+			{"Disk queue", fmt.Sprintf("макс %s / всего %s", formatCount(s.DiskQueueMax), formatCount(s.DiskQueueTotal))},
+			{"CPU system / softirq / steal", fmt.Sprintf("%s / %s / %s", formatPercent(s.CPUSystem), formatPercent(s.CPUSoftIRQ), formatPercent(s.CPUSteal))},
+			{"PSI CPU / RAM / IO (avg10)", fmt.Sprintf("%s / %s / %s", formatPercent(s.PSICPU), formatPercent(s.PSIMemory), formatPercent(s.PSIIO))},
+			{"RAM Dirty / Writeback", fmt.Sprintf("%s / %s", formatBytes(s.MemDirtyBytes), formatBytes(s.MemWritebackBytes))},
+			{"RAM Cached / Slab / PageTables", fmt.Sprintf("%s / %s / %s", formatBytes(s.MemCachedBytes), formatBytes(s.MemSlabBytes), formatBytes(s.MemPageTablesBytes))},
+			{"TCP retrans", fmt.Sprintf("%s (%s)", formatPerSecond(s.TCPRetransPerSec), formatPercent(s.TCPRetransPercent))},
+			{"TCP listen overflows / drops", fmt.Sprintf("%s / %s", formatPerSecond(s.TCPListenOverflowsPerSec), formatPerSecond(s.TCPListenDropsPerSec))},
+			{"TCP established", formatCount(s.TCPEstablished)},
+			{"Entropy / zombies / D-state", fmt.Sprintf("%s / %s / %s", formatEntropy(s.EntropyBits), formatCount(s.ZombieProcesses), formatCount(s.DStateProcesses))},
 			{"Пользователи", fmt.Sprintf("%d активных сеансов", len(s.Users))},
 			{"Processes", fmt.Sprintf("%.0f / %.0f", s.ProcessesRunning, s.ProcessesTotal)},
 			{"Uptime", formatUptime(s.Uptime)},
@@ -375,11 +433,11 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 		b.WriteString("</table>")
 	}
 	if snapshot.Current != nil && len(snapshot.Current.DiskIO) > 0 {
-		b.WriteString("<h2>Диски · iostat</h2><table><tr><th>Устройство</th><th>r/s</th><th>w/s</th><th>await</th><th>r_await</th><th>w_await</th><th>%util</th><th>Чтение</th><th>Запись</th></tr>")
+		b.WriteString("<h2>Диски · iostat</h2><table><tr><th>Устройство</th><th>r/s</th><th>w/s</th><th>await</th><th>r_await</th><th>w_await</th><th>%util</th><th>очередь</th><th>Чтение</th><th>Запись</th></tr>")
 		for _, disk := range snapshot.Current.DiskIO {
-			fmt.Fprintf(&b, "<tr><td>%s</td><td>%.1f</td><td>%.1f</td><td>%.1f</td><td>%.1f</td><td>%.1f</td><td>%s</td><td>%s</td><td>%s</td></tr>",
+			fmt.Fprintf(&b, "<tr><td>%s</td><td>%.1f</td><td>%.1f</td><td>%.1f</td><td>%.1f</td><td>%.1f</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
 				html.EscapeString(disk.Device), disk.ReadIOPS, disk.WriteIOPS, disk.AwaitMs, disk.ReadAwaitMs, disk.WriteAwaitMs,
-				formatPercent(disk.Util), formatRate(disk.ReadBytesPerSec), formatRate(disk.WriteBytesPerSec))
+				formatPercent(disk.Util), formatCount(disk.QueueDepth), formatRate(disk.ReadBytesPerSec), formatRate(disk.WriteBytesPerSec))
 		}
 		b.WriteString("</table>")
 	}
@@ -581,6 +639,12 @@ func svgAxisValue(value float64, unit string) string {
 			return fmt.Sprintf("%.0f", value)
 		}
 		return fmt.Sprintf("%.1f", value)
+	}
+	if unit == "B" {
+		return formatBytes(value)
+	}
+	if unit == "IO" {
+		return fmt.Sprintf("%.0f", value)
 	}
 	if value >= 10 {
 		return fmt.Sprintf("%.0f", value)
