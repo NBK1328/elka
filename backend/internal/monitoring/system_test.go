@@ -1,6 +1,12 @@
 package monitoring
 
-import "testing"
+import (
+	"testing"
+
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+)
 
 func TestParseSystemProcessesAndSort(t *testing.T) {
 	output := `  PID  PPID USER       %CPU %MEM   RSS STAT     ELAPSED COMMAND
@@ -217,6 +223,66 @@ func TestDecimateChartSeriesIsStableWhenWindowSlides(t *testing.T) {
 	}
 	if common < 100 {
 		t.Fatalf("expected many stable interior points, got %d", common)
+	}
+
+	var ops op.Ops
+	gtx := layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	drawWindow := chartWindow{startMs: history[0].Timestamp, endMs: history[len(history)-1].Timestamp}
+	_, lastX, lastY, hasPoints := buildChartSeriesPath(gtx, spec, 0, history, drawWindow, func(ts int64) float32 {
+		return float32(ts - drawWindow.startMs)
+	}, func(value float64) float32 {
+		return float32(value)
+	})
+	if !hasPoints {
+		t.Fatal("chart series path has no points and would draw no line")
+	}
+	if lastX <= 0 || lastY <= 0 {
+		t.Fatalf("unexpected last chart point: %v/%v", lastX, lastY)
+	}
+}
+
+func TestSystemProcessSnapshotsComputeCurrentCPUAndMemory(t *testing.T) {
+	output := `__ELKA_PROC_SNAP_1__
+UPTIME 100.0
+HZ 100
+MEMTOTAL 8000000
+PROC 42 100 500 2048
+__ELKA_PROC_SNAP_2__
+UPTIME 101.0
+HZ 100
+MEMTOTAL 8000000
+PROC 42 100 550 4096
+`
+	first, second, ok := parseSystemProcessSnapshots(output)
+	if !ok {
+		t.Fatalf("snapshots were not parsed: %+v %+v", first, second)
+	}
+	processes := []SystemProcess{
+		{PID: 42, CPU: 99, Memory: 88, RSSKB: 999},
+		{PID: 43, CPU: 5, Memory: 1, RSSKB: 10},
+	}
+	applySystemProcessSnapshots(processes, first, second)
+	if processes[0].CPU < 49.9 || processes[0].CPU > 50.1 {
+		t.Fatalf("expected current CPU 50%%, got %v", processes[0].CPU)
+	}
+	if processes[0].RSSKB != 4096 || processes[0].Memory < 0.051 || processes[0].Memory > 0.052 {
+		t.Fatalf("unexpected current memory: %+v", processes[0])
+	}
+	if processes[1].CPU != 5 || processes[1].RSSKB != 10 {
+		t.Fatalf("processes missing from snapshots must keep ps fallback values: %+v", processes[1])
+	}
+}
+
+func TestParseSystemProcessesAcceptsCommaDecimalsAndReorderedHeader(t *testing.T) {
+	output := `PID PPID USER %CPU %MEM RSS STAT ELAPSED COMMAND
+42 1 app 12,5 3,4 2048 Sl 01:02 worker --flag
+`
+	processes := parseSystemProcesses(output)
+	if len(processes) != 1 {
+		t.Fatalf("expected one process, got %+v", processes)
+	}
+	if processes[0].CPU != 12.5 || processes[0].Memory != 3.4 || processes[0].RSSKB != 2048 || processes[0].Command != "worker --flag" {
+		t.Fatalf("unexpected process values: %+v", processes[0])
 	}
 }
 

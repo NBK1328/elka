@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -271,6 +272,9 @@ type monitorApp struct {
 	systemTimersLoaded         bool
 	systemTimersError          string
 	systemTimersGeneration     int
+	systemProcessesUpdated     time.Time
+	systemPortsUpdated         time.Time
+	systemTimersUpdated        time.Time
 	systemProcessFilter        widget.Editor
 	systemPortFilter           widget.Editor
 	systemTimerFilter          widget.Editor
@@ -746,6 +750,36 @@ func (m *monitorApp) commandClient(ctx context.Context) (*xssh.Client, error) {
 		m.cmdMu.Unlock()
 	}()
 	return client, nil
+}
+
+// resetCommandClient closes the shared command SSH client after a transport error so the next
+// request reconnects instead of reusing a dead connection. Errors reported by the remote command
+// itself (non-zero exit status) leave the connection intact.
+func (m *monitorApp) resetCommandClient(client *xssh.Client, err error) bool {
+	if client == nil || err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var exitErr *xssh.ExitError
+	if errors.As(err, &exitErr) {
+		return false
+	}
+	reset := false
+	m.cmdMu.Lock()
+	if m.cmdClient == client {
+		_ = client.Close()
+		m.cmdClient = nil
+		for index := len(m.cmdJumps) - 1; index >= 0; index-- {
+			_ = m.cmdJumps[index].Close()
+		}
+		m.cmdJumps = nil
+		log.Printf("monitor: command SSH client reset after error: %v", err)
+		reset = true
+	}
+	m.cmdMu.Unlock()
+	return reset
 }
 
 func (m *monitorApp) closeCommandClient() {

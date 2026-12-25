@@ -17,7 +17,30 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	xssh "golang.org/x/crypto/ssh"
 )
+
+func loadSystemData[T any](m *monitorApp, ctx context.Context, load func(context.Context, *xssh.Client) (T, error)) (T, error) {
+	var zero T
+	client, err := m.commandClient(m.ctx)
+	if err != nil {
+		return zero, err
+	}
+	result, err := load(ctx, client)
+	if err == nil {
+		return result, nil
+	}
+	if !m.resetCommandClient(client, err) {
+		return result, err
+	}
+	next, dialErr := m.commandClient(m.ctx)
+	if dialErr != nil {
+		return result, err
+	}
+	result, err = load(ctx, next)
+	m.resetCommandClient(next, err)
+	return result, err
+}
 
 func (m *monitorApp) loadSystemProcesses() {
 	m.mu.Lock()
@@ -45,17 +68,14 @@ func (m *monitorApp) loadSystemProcesses() {
 		defer cancel()
 		var processes []SystemProcess
 		var err error
-		client, clientErr := m.commandClient(m.ctx)
-		if clientErr != nil {
-			err = clientErr
-		} else {
-			processes, err = fetchSystemProcesses(ctx, client)
-		}
+		processes, err = loadSystemData(m, ctx, fetchSystemProcesses)
 		m.mu.Lock()
 		if m.systemProcessesGeneration == generation {
 			m.systemProcessesLoading = false
 			m.systemProcessesLoaded = true
+			m.systemProcessesUpdated = time.Now()
 			if err != nil {
+				m.systemProcesses = nil
 				m.systemProcessesError = err.Error()
 			} else {
 				m.systemProcesses = processes
@@ -93,17 +113,14 @@ func (m *monitorApp) loadSystemPorts() {
 		defer cancel()
 		var ports []SystemPort
 		var err error
-		client, clientErr := m.commandClient(m.ctx)
-		if clientErr != nil {
-			err = clientErr
-		} else {
-			ports, err = fetchSystemPorts(ctx, client)
-		}
+		ports, err = loadSystemData(m, ctx, fetchSystemPorts)
 		m.mu.Lock()
 		if m.systemPortsGeneration == generation {
 			m.systemPortsLoading = false
 			m.systemPortsLoaded = true
+			m.systemPortsUpdated = time.Now()
 			if err != nil {
+				m.systemPorts = nil
 				m.systemPortsError = err.Error()
 			} else {
 				m.systemPorts = ports
@@ -141,17 +158,14 @@ func (m *monitorApp) loadSystemTimers() {
 		defer cancel()
 		var timers []SystemTimer
 		var err error
-		client, clientErr := m.commandClient(m.ctx)
-		if clientErr != nil {
-			err = clientErr
-		} else {
-			timers, err = fetchSystemTimers(ctx, client)
-		}
+		timers, err = loadSystemData(m, ctx, fetchSystemTimers)
 		m.mu.Lock()
 		if m.systemTimersGeneration == generation {
 			m.systemTimersLoading = false
 			m.systemTimersLoaded = true
+			m.systemTimersUpdated = time.Now()
 			if err != nil {
+				m.systemTimers = nil
 				m.systemTimersError = err.Error()
 			} else {
 				m.systemTimers = timers
@@ -417,16 +431,20 @@ func (m *monitorApp) layoutSystem(gtx layout.Context) layout.Dimensions {
 	selectedPortKey := m.systemSelectedPortKey
 	selectedTimerKey := m.systemSelectedTimerKey
 	var errText string
+	var updated time.Time
 	switch subtab {
 	case systemSubtabPorts:
 		loading = m.systemPortsLoading
 		errText = m.systemPortsError
+		updated = m.systemPortsUpdated
 	case systemSubtabTimers:
 		loading = m.systemTimersLoading
 		errText = m.systemTimersError
+		updated = m.systemTimersUpdated
 	default:
 		loading = m.systemProcessesLoading
 		errText = m.systemProcessesError
+		updated = m.systemProcessesUpdated
 	}
 	m.mu.RUnlock()
 
@@ -482,7 +500,7 @@ func (m *monitorApp) layoutSystem(gtx layout.Context) layout.Dimensions {
 		}
 		copyText = systemTimersText(timerItems)
 	default:
-		headers = []string{"PID", "Пользователь", "CPU %", "MEM %", "RSS", "Состояние", "Время", "Команда"}
+		headers = []string{"PID", "Пользователь", "CPU %", "MEM %", "RSS", "Состояние", "Время работы", "Команда"}
 		weights = []float32{0.55, 0.8, 0.55, 0.55, 0.75, 0.7, 0.8, 4.5}
 		hint = "Фильтр: PID, пользователь, команда…"
 		emptyText = "Процессы не найдены"
@@ -551,7 +569,7 @@ func (m *monitorApp) layoutSystem(gtx layout.Context) layout.Dimensions {
 						case systemSubtabTimers:
 							status = "Запрос таймеров и cron…"
 						default:
-							status = "Запрос процессов…"
+							status = "Измерение процессов (3 с)…"
 						}
 					} else {
 						switch subtab {
@@ -561,6 +579,9 @@ func (m *monitorApp) layoutSystem(gtx layout.Context) layout.Dimensions {
 							status = fmt.Sprintf("Таймеры и cron: %d", len(timers))
 						default:
 							status = fmt.Sprintf("Процессы: %d", len(processes))
+						}
+						if !updated.IsZero() {
+							status += " · обновлено " + updated.Format("15:04:05")
 						}
 					}
 					children := []layout.FlexChild{

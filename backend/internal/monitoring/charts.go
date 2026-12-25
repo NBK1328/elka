@@ -803,6 +803,32 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 	return segments
 }
 
+func buildChartSeriesPath(gtx layout.Context, spec chartSpec, series int, history []Sample, window chartWindow, xAtTime func(int64) float32, yAt func(float64) float32) (clip.PathSpec, float32, float32, bool) {
+	var path clip.Path
+	path.Begin(gtx.Ops)
+	hasPoints := false
+	lastX, lastY := float32(0), float32(0)
+	for _, segment := range decimateChartSeries(history, spec, series, window, 500) {
+		segmentStarted := false
+		for _, point := range segment {
+			x := xAtTime(point.timestamp)
+			y := yAt(point.value)
+			lastX, lastY = x, y
+			hasPoints = true
+			if !segmentStarted {
+				path.MoveTo(f32.Pt(x, y))
+				segmentStarted = true
+			} else {
+				path.LineTo(f32.Pt(x, y))
+			}
+		}
+	}
+	// Always close the path macro, even when every value of this series is unavailable
+	// (for example Swap or Network on a server that does not expose it). Leaving Begin open
+	// would cross the layout macro boundary and panic on the next layout pop.
+	return path.End(), lastX, lastY, hasPoints
+}
+
 func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sample, window chartWindow, cores int) layout.Dimensions {
 	size := gtx.Constraints.Max
 	if size.X < gtx.Dp(unit.Dp(140)) || size.Y < gtx.Dp(unit.Dp(120)) {
@@ -980,30 +1006,8 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	colors := seriesColors(spec)
 	seriesCount := len(spec.Series(history[len(history)-1]))
 	for series := 0; series < seriesCount; series++ {
-		var path clip.Path
-		path.Begin(gtx.Ops)
-		started := false
-		lastX, lastY := float32(0), float32(0)
-		for _, segment := range decimateChartSeries(history, spec, series, window, 500) {
-			for _, point := range segment {
-				x := xAtTime(point.timestamp)
-				y := yAt(point.value)
-				lastX, lastY = x, y
-				if !started {
-					path.MoveTo(f32.Pt(x, y))
-					started = true
-				} else {
-					path.LineTo(f32.Pt(x, y))
-				}
-			}
-			// A segment ends at a gap in the series; the next segment starts a fresh subpath.
-			started = false
-		}
-		// Always close the path macro, even when every value of this series is unavailable
-		// (for example Swap or Network on a server that does not expose it). Leaving Begin open
-		// would cross the layout macro boundary and panic on the next layout pop.
-		pathSpec := path.End()
-		if started {
+		pathSpec, lastX, lastY, hasPoints := buildChartSeriesPath(gtx, spec, series, history, window, xAtTime, yAt)
+		if hasPoints {
 			// A dark halo under the colored line keeps it readable where it crosses grid or
 			// threshold lines.
 			haloWidth := float32(gtx.Dp(unit.Dp(4)))

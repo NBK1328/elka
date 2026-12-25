@@ -18,7 +18,44 @@ const (
 )
 
 const (
-	systemProcessesCommand       = `LC_ALL=C ps -eo pid,ppid,user,pcpu,pmem,rss,stat,etime,args --sort=-pcpu 2>&1`
+	systemProcessesCommand        = `LC_ALL=C ps -eo pid,ppid,user,pcpu,pmem,rss,stat,etime,args 2>&1`
+	systemProcessSnapshotsCommand = `pagesize=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+clk=$(getconf CLK_TCK 2>/dev/null || echo 100)
+printf '__ELKA_PROC_SNAP_1__\n'
+LC_ALL=C awk -v pagesize="$pagesize" -v clk="$clk" '
+FILENAME == "/proc/uptime" { print "UPTIME", $1; next }
+FILENAME == "/proc/meminfo" && $1 == "MemTotal:" { print "MEMTOTAL", $2; next }
+FILENAME ~ /^\/proc\/[0-9]+\/stat$/ {
+    line = $0
+    pid = line
+    sub(/ .*/, "", pid)
+    sub(/^.*\) /, "", line)
+    split(line, f, " ")
+    rss = f[22] * pagesize / 1024
+    if (rss < 0) rss = 0
+    print "PROC", pid, f[20], f[12] + f[13], rss
+    next
+}
+END { printf "HZ %d\n", clk }
+' /proc/uptime /proc/meminfo /proc/[0-9]*/stat 2>/dev/null
+printf '__ELKA_PROC_SNAP_2__\n'
+sleep 3
+LC_ALL=C awk -v pagesize="$pagesize" -v clk="$clk" '
+FILENAME == "/proc/uptime" { print "UPTIME", $1; next }
+FILENAME == "/proc/meminfo" && $1 == "MemTotal:" { print "MEMTOTAL", $2; next }
+FILENAME ~ /^\/proc\/[0-9]+\/stat$/ {
+    line = $0
+    pid = line
+    sub(/ .*/, "", pid)
+    sub(/^.*\) /, "", line)
+    split(line, f, " ")
+    rss = f[22] * pagesize / 1024
+    if (rss < 0) rss = 0
+    print "PROC", pid, f[20], f[12] + f[13], rss
+    next
+}
+END { printf "HZ %d\n", clk }
+' /proc/uptime /proc/meminfo /proc/[0-9]*/stat 2>/dev/null`
 	systemPortsCommand           = `LC_ALL=C ss -tulpn 2>&1`
 	systemNetstatPortsCommand    = `LC_ALL=C netstat -tulpn 2>&1`
 	systemdTimersCommand         = `LC_ALL=C systemctl list-timers --all --no-pager 2>&1`
@@ -66,7 +103,12 @@ func fetchSystemProcesses(ctx context.Context, client *xssh.Client) ([]SystemPro
 	output, err := runCommand(ctx, client, systemProcessesCommand, systemInfoCommandOutputLimit)
 	processes := parseSystemProcesses(output)
 	if err != nil && len(processes) == 0 {
-		return nil, fmt.Errorf("ps: %s", commandErrorDetail(output, err))
+		return nil, newMonitorCommandError("ps", output, err)
+	}
+	if snapshotOutput, snapshotErr := runCommand(ctx, client, systemProcessSnapshotsCommand, systemInfoCommandOutputLimit); snapshotErr == nil {
+		if first, second, ok := parseSystemProcessSnapshots(snapshotOutput); ok {
+			applySystemProcessSnapshots(processes, first, second)
+		}
 	}
 	return processes, nil
 }
@@ -82,7 +124,10 @@ func fetchSystemPorts(ctx context.Context, client *xssh.Client) ([]SystemPort, e
 	if netstatErr == nil {
 		return netstatPorts, nil
 	}
-	return nil, fmt.Errorf("ss: %s; netstat: %s", commandErrorDetail(output, ssErr), commandErrorDetail(netstatOutput, netstatErr))
+	return nil, &monitorCommandError{
+		message: fmt.Sprintf("ss: %s; netstat: %s", commandErrorDetail(output, ssErr), commandErrorDetail(netstatOutput, netstatErr)),
+		cause:   netstatErr,
+	}
 }
 
 func fetchSystemTimers(ctx context.Context, client *xssh.Client) ([]SystemTimer, error) {
@@ -93,10 +138,10 @@ func fetchSystemTimers(ctx context.Context, client *xssh.Client) ([]SystemTimer,
 	timers = append(timers, cronTimers...)
 	if len(timers) == 0 {
 		if systemdErr != nil {
-			return nil, fmt.Errorf("systemctl: %s", commandErrorDetail(systemdOutput, systemdErr))
+			return nil, newMonitorCommandError("systemctl", systemdOutput, systemdErr)
 		}
 		if cronErr != nil {
-			return nil, fmt.Errorf("cron: %s", commandErrorDetail(cronOutput, cronErr))
+			return nil, newMonitorCommandError("cron", cronOutput, cronErr)
 		}
 	}
 	return timers, nil
@@ -116,37 +161,187 @@ func commandErrorDetail(output string, err error) string {
 	return detail
 }
 
+type monitorCommandError struct {
+	message string
+	cause   error
+}
+
+func (e *monitorCommandError) Error() string { return e.message }
+func (e *monitorCommandError) Unwrap() error { return e.cause }
+
+func newMonitorCommandError(prefix, output string, err error) error {
+	return &monitorCommandError{
+		message: prefix + ": " + commandErrorDetail(output, err),
+		cause:   err,
+	}
+}
+
 func parseSystemProcesses(output string) []SystemProcess {
 	processes := make([]SystemProcess, 0, 128)
+	pidIndex, ppidIndex, userIndex := 0, 1, 2
+	cpuIndex, memoryIndex, rssIndex := 3, 4, 5
+	stateIndex, elapsedIndex, commandIndex := 6, 7, 8
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) < 9 {
+		if len(fields) == 0 {
 			continue
 		}
 		if fields[0] == "PID" {
+			// Map by header names so the table still works if a different ps build reorders
+			// columns or adds a leading marker.
+			for index, field := range fields {
+				switch strings.ToUpper(field) {
+				case "PID":
+					pidIndex = index
+				case "PPID":
+					ppidIndex = index
+				case "USER":
+					userIndex = index
+				case "%CPU", "CPU":
+					cpuIndex = index
+				case "%MEM", "MEM":
+					memoryIndex = index
+				case "RSS":
+					rssIndex = index
+				case "STAT":
+					stateIndex = index
+				case "ELAPSED", "TIME":
+					elapsedIndex = index
+				case "COMMAND", "ARGS", "CMD":
+					commandIndex = index
+				}
+			}
 			continue
 		}
-		pid, err := strconv.Atoi(fields[0])
+		maxIndex := pidIndex
+		for _, index := range []int{ppidIndex, userIndex, cpuIndex, memoryIndex, rssIndex, stateIndex, elapsedIndex, commandIndex} {
+			if index > maxIndex {
+				maxIndex = index
+			}
+		}
+		if len(fields) <= maxIndex {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[pidIndex])
 		if err != nil {
 			continue
 		}
-		ppid, _ := strconv.Atoi(fields[1])
-		cpu, _ := strconv.ParseFloat(fields[3], 64)
-		memory, _ := strconv.ParseFloat(fields[4], 64)
-		rssKB, _ := strconv.ParseInt(fields[5], 10, 64)
+		ppid, _ := strconv.Atoi(fields[ppidIndex])
+		cpu := parseProcessFloat(fields[cpuIndex])
+		memory := parseProcessFloat(fields[memoryIndex])
+		rssKB, _ := strconv.ParseInt(fields[rssIndex], 10, 64)
 		processes = append(processes, SystemProcess{
 			PID:     pid,
 			PPID:    ppid,
-			User:    fields[2],
+			User:    fields[userIndex],
 			CPU:     cpu,
 			Memory:  memory,
 			RSSKB:   rssKB,
-			State:   fields[6],
-			Elapsed: fields[7],
-			Command: strings.Join(fields[8:], " "),
+			State:   fields[stateIndex],
+			Elapsed: fields[elapsedIndex],
+			Command: strings.Join(fields[commandIndex:], " "),
 		})
 	}
 	return processes
+}
+
+func parseProcessFloat(value string) float64 {
+	number, _ := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(value), ",", "."), 64)
+	return number
+}
+
+type systemProcSample struct {
+	startTime int64
+	ticks     int64
+	rssKB     float64
+}
+
+type systemProcSnapshot struct {
+	uptime     float64
+	hz         float64
+	memTotalKB float64
+	processes  map[int]systemProcSample
+}
+
+func parseSystemProcessSnapshots(output string) (systemProcSnapshot, systemProcSnapshot, bool) {
+	first := systemProcSnapshot{processes: make(map[int]systemProcSample)}
+	second := systemProcSnapshot{processes: make(map[int]systemProcSample)}
+	current := &first
+	seenFirst, seenSecond := false, false
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch trimmed {
+		case "__ELKA_PROC_SNAP_1__":
+			current = &first
+			seenFirst = true
+			continue
+		case "__ELKA_PROC_SNAP_2__":
+			current = &second
+			seenSecond = true
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "UPTIME":
+			if len(fields) >= 2 {
+				current.uptime, _ = strconv.ParseFloat(fields[1], 64)
+			}
+		case "HZ":
+			if len(fields) >= 2 {
+				current.hz, _ = strconv.ParseFloat(fields[1], 64)
+			}
+		case "MEMTOTAL":
+			if len(fields) >= 2 {
+				current.memTotalKB, _ = strconv.ParseFloat(fields[1], 64)
+			}
+		case "PROC":
+			if len(fields) >= 5 {
+				pid, err := strconv.Atoi(fields[1])
+				if err != nil {
+					continue
+				}
+				startTime, _ := strconv.ParseInt(fields[2], 10, 64)
+				ticks, _ := strconv.ParseInt(fields[3], 10, 64)
+				rssKB, _ := strconv.ParseFloat(fields[4], 64)
+				current.processes[pid] = systemProcSample{startTime: startTime, ticks: ticks, rssKB: rssKB}
+			}
+		}
+	}
+	if !seenFirst || !seenSecond || first.uptime <= 0 || second.uptime <= first.uptime || first.hz <= 0 || len(second.processes) == 0 {
+		return first, second, false
+	}
+	return first, second, true
+}
+
+func applySystemProcessSnapshots(processes []SystemProcess, first, second systemProcSnapshot) {
+	deltaSeconds := second.uptime - first.uptime
+	hz := second.hz
+	if hz <= 0 {
+		hz = first.hz
+	}
+	for index := range processes {
+		process := &processes[index]
+		sample, ok := second.processes[process.PID]
+		if !ok {
+			continue
+		}
+		process.RSSKB = int64(sample.rssKB + 0.5)
+		if second.memTotalKB > 0 {
+			process.Memory = sample.rssKB / second.memTotalKB * 100
+		}
+		process.CPU = 0
+		if deltaSeconds > 0 && hz > 0 {
+			if previous, ok := first.processes[process.PID]; ok && previous.startTime == sample.startTime {
+				delta := sample.ticks - previous.ticks
+				if delta > 0 {
+					process.CPU = (float64(delta) / hz) / deltaSeconds * 100
+				}
+			}
+		}
+	}
 }
 
 func parseSystemPorts(output string) []SystemPort {
@@ -561,7 +756,7 @@ func systemTimerKey(timer SystemTimer) string {
 
 func systemProcessesText(processes []SystemProcess) string {
 	var b strings.Builder
-	b.WriteString("PID\tПользователь\tCPU %\tMEM %\tRSS\tСостояние\tВремя\tКоманда\n")
+	b.WriteString("PID\tПользователь\tCPU %\tMEM %\tRSS\tСостояние\tВремя работы\tКоманда\n")
 	for _, process := range processes {
 		fmt.Fprintf(&b, "%d\t%s\t%.1f\t%.1f\t%s\t%s\t%s\t%s\n",
 			process.PID, process.User, process.CPU, process.Memory,

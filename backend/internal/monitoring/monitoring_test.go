@@ -476,6 +476,27 @@ func TestServiceLogEditorWrapsSelectsAndKeepsFullText(t *testing.T) {
 	}
 }
 
+func TestClipboardEnvForcesUTF8Locale(t *testing.T) {
+	t.Setenv("LANG", "C")
+	t.Setenv("LC_ALL", "C")
+	env := clipboardUTF8Env()
+	foundLang, foundAll := false, false
+	for _, entry := range env {
+		if entry == "LANG=C" || entry == "LC_ALL=C" {
+			t.Fatalf("legacy locale leaked into clipboard environment: %v", env)
+		}
+		if entry == "LANG=en_US.UTF-8" {
+			foundLang = true
+		}
+		if entry == "LC_ALL=en_US.UTF-8" {
+			foundAll = true
+		}
+	}
+	if !foundLang || !foundAll {
+		t.Fatalf("clipboard environment is missing UTF-8 locale: %v", env)
+	}
+}
+
 func TestLogExportHelpers(t *testing.T) {
 	if name := defaultLogExportName("nginx.service"); name != "nginx.log" {
 		t.Fatalf("unexpected service log name: %q", name)
