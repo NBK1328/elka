@@ -52,6 +52,7 @@ var tabTitles = []string{"Обзор", "Детали", "Сервисы и лог
 
 var serviceLineOptions = []int{100, 300, 1000, 5000, 10000}
 var serviceFormatOptions = []string{"short-iso", "short", "cat", "json"}
+var sampleIntervalOptions = []int{1, 2, 5, 10, 30, 60}
 
 type logBuffer struct {
 	lines   []string
@@ -197,10 +198,14 @@ type monitorApp struct {
 	coreProcessesRefresh widget.Clickable
 	coreProcessesClose   widget.Clickable
 
-	// Overview time range.
-	chartRangeEditor widget.Editor
-	chartRangeStatus string
-	chartMinutes     float64
+	// Overview time range and sampling frequency.
+	chartRangeEditor     widget.Editor
+	chartRangeStatus     string
+	chartMinutes         float64
+	sampleInterval       int
+	sampleIntervalClicks [6]widget.Clickable
+	collectorCancel      context.CancelFunc
+	collectorGeneration  int
 
 	// Thresholds page.
 	thresholdEditors map[string]*widget.Editor
@@ -294,6 +299,7 @@ func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowCon
 		theme:             theme,
 		thresholds:        loadThresholds(cfg.AppDir),
 		chartMinutes:      5,
+		sampleInterval:    1,
 		coreProcessesCore: -1,
 		status:            "Подключение…",
 		serviceLines:      100,
@@ -472,6 +478,42 @@ func (m *monitorApp) throttledInvalidate() {
 	m.invalidate()
 }
 
+func (m *monitorApp) sampleIntervalSeconds() int {
+	m.mu.RLock()
+	interval := m.sampleInterval
+	m.mu.RUnlock()
+	if interval < 1 {
+		interval = 1
+	}
+	if interval > 3600 {
+		interval = 3600
+	}
+	return interval
+}
+
+// setSampleInterval applies a new remote collector frequency immediately. The active collector
+// stream is restarted so the next tick uses the selected sleep interval.
+func (m *monitorApp) setSampleInterval(seconds int) {
+	if seconds < 1 {
+		seconds = 1
+	}
+	if seconds > 3600 {
+		seconds = 3600
+	}
+	m.mu.Lock()
+	if m.sampleInterval == seconds {
+		m.mu.Unlock()
+		return
+	}
+	m.sampleInterval = seconds
+	cancel := m.collectorCancel
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.invalidate()
+}
+
 func (m *monitorApp) startCollector() {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -484,36 +526,64 @@ func (m *monitorApp) startCollector() {
 		}
 	}()
 	log.Printf("collector: connecting to %s:%s as %q (jumps: %d)", m.cfg.Connection.Host, fmt.Sprintf("%d", m.cfg.Connection.Port), m.cfg.Connection.Username, len(m.cfg.Connection.JumpHosts))
-	err := connectCollector(m.ctx, &m.cfg.Connection, func() {
-		log.Printf("collector: SSH connected, waiting for first metrics sample")
+	for {
+		interval := m.sampleIntervalSeconds()
+		ctx, cancel := context.WithCancel(m.ctx)
 		m.mu.Lock()
-		m.status = "Загрузка метрик…"
+		m.collectorGeneration++
+		generation := m.collectorGeneration
+		m.collectorCancel = cancel
 		m.mu.Unlock()
-		m.invalidate()
-	}, func(sample Sample) {
+		log.Printf("collector: sampling interval %d s", interval)
+		err := connectCollector(ctx, &m.cfg.Connection, interval, func() {
+			log.Printf("collector: SSH connected, waiting for first metrics sample")
+			m.mu.Lock()
+			m.status = "Загрузка метрик…"
+			m.mu.Unlock()
+			m.invalidate()
+		}, func(sample Sample) {
+			m.mu.Lock()
+			m.current = sample
+			m.hasCurrent = true
+			m.history = append(m.history, sample)
+			if len(m.history) > SampleBufferLimit {
+				trimmed := make([]Sample, SampleBufferLimit)
+				copy(trimmed, m.history[len(m.history)-SampleBufferLimit:])
+				m.history = trimmed
+			}
+			m.connected = true
+			m.status = "Подключено"
+			m.lastError = ""
+			m.mu.Unlock()
+			m.invalidate()
+		})
+		intentional := ctx.Err() != nil
+		cancel()
 		m.mu.Lock()
-		m.current = sample
-		m.hasCurrent = true
-		m.history = append(m.history, sample)
-		if len(m.history) > SampleBufferLimit {
-			trimmed := make([]Sample, SampleBufferLimit)
-			copy(trimmed, m.history[len(m.history)-SampleBufferLimit:])
-			m.history = trimmed
+		if m.collectorGeneration == generation {
+			m.collectorCancel = nil
 		}
-		m.connected = true
-		m.status = "Подключено"
-		m.lastError = ""
 		m.mu.Unlock()
-		m.invalidate()
-	})
-	if err != nil && m.ctx.Err() == nil {
-		log.Printf("collector: stopped with error: %v", err)
-		m.mu.Lock()
-		m.connected = false
-		m.status = "Нет соединения"
-		m.lastError = err.Error()
-		m.mu.Unlock()
-		m.invalidate()
+		if m.ctx.Err() != nil {
+			return
+		}
+		if intentional {
+			m.mu.Lock()
+			m.status = "Переподключение…"
+			m.mu.Unlock()
+			m.invalidate()
+			continue
+		}
+		if err != nil {
+			log.Printf("collector: stopped with error: %v", err)
+			m.mu.Lock()
+			m.connected = false
+			m.status = "Нет соединения"
+			m.lastError = err.Error()
+			m.mu.Unlock()
+			m.invalidate()
+			return
+		}
 	}
 }
 

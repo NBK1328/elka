@@ -15,10 +15,10 @@ import (
 
 const monitorMarker = "@elka-monitor@"
 
-// monitorCollectorCommand reads /proc directly in one awk process per tick plus a single df. That
+// monitorCollectorCommandTemplate reads /proc directly in one awk process per tick plus a single df. That
 // keeps the remote cost to a few shell forks per second instead of spawning top/vmstat/iostat each
 // time, which matters on small servers.
-const monitorCollectorCommand = `while :; do
+const monitorCollectorCommandTemplate = `while :; do
 printf '%s\n' '` + monitorMarker + `'
 awk '
 FILENAME ~ /\/proc\/stat$/ {
@@ -77,8 +77,20 @@ df -P -i 2>/dev/null | awk 'NR > 1 {
     if (mount != "" && pct != "") print "inode", pct, $3, $2, mount
 }'
 who 2>/dev/null | awk '{ print "user", $0 }'
-sleep 1
+sleep __INTERVAL__
 done`
+
+// buildCollectorCommand substitutes the requested sampling interval into the persistent remote
+// collector loop. The interval is a clamped integer so it never becomes shell input.
+func buildCollectorCommand(intervalSeconds int) string {
+	if intervalSeconds < 1 {
+		intervalSeconds = 1
+	}
+	if intervalSeconds > 3600 {
+		intervalSeconds = 3600
+	}
+	return strings.Replace(monitorCollectorCommandTemplate, "__INTERVAL__", strconv.Itoa(intervalSeconds), 1)
+}
 
 type CoreSample struct {
 	Name   string  `json:"name"`
@@ -644,7 +656,7 @@ func percentage(part, whole float64) float64 {
 
 // connectCollector dials a dedicated SSH connection and starts the metrics loop. The returned stop
 // function closes the session and the connection, which terminates the remote shell loop.
-func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, onConnected func(), onSample func(Sample)) error {
+func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, intervalSeconds int, onConnected func(), onSample func(Sample)) error {
 	client, jumps, err := ssh.DialMonitorClient(config)
 	if err != nil {
 		return err
@@ -673,7 +685,7 @@ func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, o
 	if err != nil {
 		return fmt.Errorf("read the monitoring error stream: %w", err)
 	}
-	if err := session.Start(monitorCollectorCommand); err != nil {
+	if err := session.Start(buildCollectorCommand(intervalSeconds)); err != nil {
 		return fmt.Errorf("start collecting metrics: %w", err)
 	}
 

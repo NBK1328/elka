@@ -131,9 +131,15 @@ func TestSampleFromRawComputesRatesAndThresholdData(t *testing.T) {
 
 func TestMonitorCollectorCommandCoversCommonMetrics(t *testing.T) {
 	for _, needle := range []string{"/proc/diskstats", "/proc/sys/fs/file-nr", "/proc/net/sockstat", "diskio", "openfiles", "tcpconns", "df -P -i", "who 2>/dev/null", `print "user"`} {
-		if !strings.Contains(monitorCollectorCommand, needle) {
+		if !strings.Contains(buildCollectorCommand(1), needle) {
 			t.Fatalf("collector command must include %q", needle)
 		}
+	}
+	if !strings.Contains(buildCollectorCommand(5), "sleep 5") {
+		t.Fatal("collector command must honor the selected sampling interval")
+	}
+	if !strings.Contains(buildCollectorCommand(0), "sleep 1") || !strings.Contains(buildCollectorCommand(99999), "sleep 3600") {
+		t.Fatal("collector interval must be clamped safely")
 	}
 }
 
@@ -459,5 +465,26 @@ func TestLogExportHelpers(t *testing.T) {
 	}
 	if got := appleScriptQuoted(`a"b\c`); got != `"a\"b\\c"` {
 		t.Fatalf("unexpected AppleScript quoting: %s", got)
+	}
+}
+
+func TestSampleIntervalSelectionClampsAndStoresValue(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	if m.sampleIntervalSeconds() != 1 {
+		t.Fatalf("default sampling interval must be 1s, got %d", m.sampleIntervalSeconds())
+	}
+	m.setSampleInterval(5)
+	if got := m.sampleIntervalSeconds(); got != 5 {
+		t.Fatalf("selected sampling interval was not applied: %d", got)
+	}
+	m.setSampleInterval(0)
+	if got := m.sampleIntervalSeconds(); got != 1 {
+		t.Fatalf("sampling interval must clamp to 1s, got %d", got)
+	}
+	m.setSampleInterval(99999)
+	if got := m.sampleIntervalSeconds(); got != 3600 {
+		t.Fatalf("sampling interval must clamp to 3600s, got %d", got)
 	}
 }

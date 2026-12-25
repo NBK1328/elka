@@ -214,37 +214,65 @@ func chartStatus(spec chartSpec, sample Sample, cores int) string {
 
 func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 	m.syncChartRangeFromEditor()
+	for index, option := range sampleIntervalOptions {
+		if m.sampleIntervalClicks[index].Clicked(gtx) {
+			m.setSampleInterval(option)
+		}
+	}
 	// Range controls are UI state and never locked with the metrics. There is no Apply button:
 	// typing a valid number of minutes updates the graphs immediately.
 	rangeBar := func(gtx layout.Context) layout.Dimensions {
 		return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, "Показывать за:", 11, colorMuted)
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return m.label(gtx, "Показывать за:", 11, colorMuted)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							gtx.Constraints.Min.X = gtx.Dp(unit.Dp(64))
+							gtx.Constraints.Max.X = gtx.Constraints.Min.X
+							return m.editor(gtx, &m.chartRangeEditor, "5")
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return m.label(gtx, "минут", 11, colorMuted)
+							})
+						}),
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							status := m.chartRangeStatus
+							colorStatus := colorMuted
+							if status == "" {
+								status = fmt.Sprintf("Окно графика: %s мин · в буфере: %d точек · интервал %d с", formatMinutes(m.chartMinutes), len(m.history), m.sampleInterval)
+							} else {
+								colorStatus = colorWarn
+							}
+							label := material.Label(m.theme, 10, status)
+							label.Color = colorStatus
+							label.Alignment = text.End
+							label.MaxLines = 1
+							return label.Layout(gtx)
+						}),
+					)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					gtx.Constraints.Min.X = gtx.Dp(unit.Dp(64))
-					gtx.Constraints.Max.X = gtx.Constraints.Min.X
-					return m.editor(gtx, &m.chartRangeEditor, "5")
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "минут", 11, colorMuted)
+					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						children := []layout.FlexChild{
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return m.label(gtx, "Частота измерений:", 11, colorMuted)
+							}),
+						}
+						for index, option := range sampleIntervalOptions {
+							index := index
+							option := option
+							children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return layout.Inset{Left: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return m.optionButton(gtx, &m.sampleIntervalClicks[index], fmt.Sprintf("%d с", option), m.sampleInterval == option)
+								})
+							}))
+						}
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 					})
-				}),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					status := m.chartRangeStatus
-					colorStatus := colorMuted
-					if status == "" {
-						status = fmt.Sprintf("Окно графика: %s мин · в буфере: %d точек · интервал 1 с", formatMinutes(m.chartMinutes), len(m.history))
-					} else {
-						colorStatus = colorWarn
-					}
-					label := material.Label(m.theme, 10, status)
-					label.Color = colorStatus
-					label.Alignment = text.End
-					label.MaxLines = 1
-					return label.Layout(gtx)
 				}),
 			)
 		})
