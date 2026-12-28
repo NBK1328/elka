@@ -26,6 +26,9 @@ func TestApplyPendingVaultDirectoryMovesDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if want := filepath.Join(appDir, "monitor-helper.log"); current.MonitorLogPath != want {
+		t.Fatalf("monitoring log path = %q, want %q", current.MonitorLogPath, want)
+	}
 	current.VaultDirectory = oldDirectory
 	current.PendingVaultDirectory = newDirectory
 	current.PendingVaultAction = "move"
@@ -179,6 +182,35 @@ func TestInputBroadcastProtectionDefaultsOnAndPersists(t *testing.T) {
 	}
 	if settings.InputBroadcastProtection {
 		t.Fatalf("disabled input broadcast protection was not persisted")
+	}
+}
+
+func TestShowUpdateNotificationsDefaultsOnAndPersists(t *testing.T) {
+	appDir := t.TempDir()
+	configPath := filepath.Join(appDir, "settings.json")
+	if err := os.WriteFile(configPath, []byte(`{"language":"en"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewSettingsService(appDir, "elka.db", nil, nil)
+	settings, err := service.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settings.ShowUpdateNotifications {
+		t.Fatalf("update notifications should default on")
+	}
+
+	settings.ShowUpdateNotifications = false
+	if err = service.SaveSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = service.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.ShowUpdateNotifications {
+		t.Fatalf("disabled update notifications were not persisted")
 	}
 }
 

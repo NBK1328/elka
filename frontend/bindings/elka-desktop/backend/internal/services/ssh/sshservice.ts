@@ -50,6 +50,17 @@ export function Resize(sessionID: string, rows: number, cols: number): $Cancella
 }
 
 /**
+ * SessionConfig returns a copy of the resolved connection settings for a live SSH session. The
+ * monitoring helper is a separate process and needs its own copy to dial the host without sharing
+ * the parent's network connection or memory.
+ */
+export function SessionConfig(sessionID: string): $CancellablePromise<$models.SSHConnectionConfig> {
+    return $Call.ByID(1444132597, sessionID).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * StartMetrics открывает на уже установленном соединении второй канал и начинает раз в секунду
  * присылать метрики сервера. Повторный вызов для той же сессии ничего не меняет, чтобы переходы
  * между вкладками не плодили каналы.
@@ -82,3 +93,4 @@ export function UploadSFTPFiles(sessionID: string, remoteDirectory: string, dial
 
 // Private type creation functions
 const $$createType0 = $models.SFTPDirectory.createFrom;
+const $$createType1 = $models.SSHConnectionConfig.createFrom;

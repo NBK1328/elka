@@ -162,7 +162,7 @@ func (s *SshService) Connect(config *SSHConnectionConfig) error {
 			closeForwarders(forwarders)
 			_ = client.Close()
 			closeJumpClients(jumpClients)
-			return apperror.SSHConnectionFailed("failed to start port forwarding", forwardErr)
+			return apperror.SSHConnectionFailed(portForwardFailure(forwardConfig, forwardErr), forwardErr)
 		}
 		forwarders = append(forwarders, forwarder)
 	}
@@ -265,10 +265,25 @@ func isAuthenticationFailure(err error) bool {
 }
 
 func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error) {
+	return connectSSHWithTimeout(config, timeout)
+}
+
+// OpenClient opens an authenticated SSH client using the same jump-chain and credential logic as a
+// terminal session. Other services, such as backups over SFTP, use it so they inherit jump hosts
+// and authentication behavior without duplicating the dialer.
+func OpenClient(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error) {
+	if config == nil {
+		return nil, nil, fmt.Errorf("connection config is required")
+	}
+	return connectSSH(config)
+}
+
+func connectSSHWithTimeout(config *SSHConnectionConfig, limit time.Duration) (*ssh.Client, []*ssh.Client, error) {
 	clientConfig, err := newClientConfig(config.Username, config.Password, config.PrivateKey, config.PrivateKeyPassphrase)
 	if err != nil {
 		return nil, nil, apperror.DecryptionFailed(err)
 	}
+	clientConfig.Timeout = limit
 	targetAddress := net.JoinHostPort(config.Host, strconv.Itoa(config.Port))
 	hops := config.JumpHosts
 	if len(hops) == 0 && config.JumpHost != nil {
@@ -295,6 +310,7 @@ func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error)
 			closeJumpClients(jumpClients)
 			return nil, nil, fmt.Errorf("jump host %s at step %d: %w", jumpAddress, index+1, configErr)
 		}
+		jumpConfig.Timeout = limit
 		if routeClient == nil {
 			routeClient, err = ssh.Dial("tcp", jumpAddress, jumpConfig)
 			if err != nil {
@@ -305,12 +321,12 @@ func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error)
 			continue
 		}
 
-		connection, dialErr := dialThroughTunnel(routeClient, jumpAddress, timeout)
+		connection, dialErr := dialThroughTunnel(routeClient, jumpAddress, limit)
 		if dialErr != nil {
 			closeJumpClients(jumpClients)
 			return nil, nil, fmt.Errorf("tunnel to jump host %s: %w", jumpAddress, dialErr)
 		}
-		client, handshakeErr := handshakeThroughTunnel(connection, jumpAddress, jumpConfig, timeout)
+		client, handshakeErr := handshakeThroughTunnel(connection, jumpAddress, jumpConfig, limit)
 		if handshakeErr != nil {
 			closeJumpClients(jumpClients)
 			return nil, nil, fmt.Errorf("authenticate to jump host %s: %w", jumpAddress, handshakeErr)
@@ -319,12 +335,12 @@ func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error)
 		jumpClients = append(jumpClients, routeClient)
 	}
 
-	connection, err := dialThroughTunnel(routeClient, targetAddress, timeout)
+	connection, err := dialThroughTunnel(routeClient, targetAddress, limit)
 	if err != nil {
 		closeJumpClients(jumpClients)
 		return nil, nil, fmt.Errorf("tunnel to target %s: %w", targetAddress, err)
 	}
-	targetClient, handshakeErr := handshakeThroughTunnel(connection, targetAddress, clientConfig, timeout)
+	targetClient, handshakeErr := handshakeThroughTunnel(connection, targetAddress, clientConfig, limit)
 	if handshakeErr != nil {
 		closeJumpClients(jumpClients)
 		if isAuthenticationFailure(handshakeErr) {
@@ -438,6 +454,22 @@ func newClientConfig(username, password, privateKey, passphrase string) (*ssh.Cl
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         timeout,
 	}, nil
+}
+
+func portForwardFailure(config SSHPortForward, err error) string {
+	listenAddress := config.ListenAddress
+	if strings.TrimSpace(listenAddress) == "" {
+		listenAddress = "127.0.0.1"
+	}
+	message := fmt.Sprintf("failed to start port forwarding %s %s -> %s: %v",
+		config.Mode,
+		net.JoinHostPort(listenAddress, strconv.Itoa(config.ListenPort)),
+		net.JoinHostPort(config.TargetAddress, strconv.Itoa(config.TargetPort)),
+		err)
+	if config.Mode == string(SSHPortForwardRemote) {
+		message += " (remote forwarding requires GatewayPorts clientspecified or yes and AllowTcpForwarding yes in sshd_config, and the listen port must be free on the server)"
+	}
+	return message
 }
 
 func startPortForward(client *ssh.Client, config SSHPortForward) (io.Closer, error) {

@@ -4,9 +4,11 @@ import { ArrowDownToLine, RefreshCw, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { SettingsCard } from "@/components/ui/settings-card";
+import { Switch } from "@/components/ui/switch";
 import { AppEvent } from "@/lib/events";
 import { handleAppError } from "@/lib/error";
 import { Events } from "@wailsio/runtime";
+import { AppSettings, SettingsService } from "../../../bindings/elka-desktop/backend/internal/services/settings";
 import { UpdaterService, UpdateInfo } from "../../../bindings/elka-desktop/backend/internal/services/updater";
 
 type Stage = "idle" | "checking" | "upToDate" | "available" | "downloading" | "ready" | "installing";
@@ -32,6 +34,7 @@ export function UpdateSettingsCard() {
     const [stage, setStage] = useState<Stage>("idle");
     const [error, setError] = useState<string | null>(null);
     const [progress, setProgress] = useState({downloaded: 0, total: 0, percent: 0});
+    const [notifyUpdates, setNotifyUpdates] = useState(true);
 
     const check = useCallback(async () => {
         setStage("checking");
@@ -52,6 +55,30 @@ export function UpdateSettingsCard() {
     useEffect(() => {
         void check();
     }, [check]);
+
+    useEffect(() => {
+        let cancelled = false;
+        SettingsService.GetSettings()
+            .then((settings) => {
+                if (!cancelled) setNotifyUpdates(settings.showUpdateNotifications !== false);
+            })
+            .catch((settingsError) => {
+                if (!cancelled) handleAppError(settingsError);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const changeNotifyUpdates = async (enabled: boolean) => {
+        try {
+            const current = await SettingsService.GetSettings();
+            await SettingsService.SaveSettings(new AppSettings({...current, showUpdateNotifications: enabled}));
+            setNotifyUpdates(enabled);
+        } catch (saveError) {
+            handleAppError(saveError);
+        }
+    };
 
     useEffect(() => {
         const unsubscribe = Events.On(AppEvent.UpdaterProgress, (event) => {
@@ -107,6 +134,20 @@ export function UpdateSettingsCard() {
                     {stage === "checking" ? t("update:checking") : t("update:check")}
                 </Button>
             </div>
+
+            <div className="my-2 h-px w-full bg-border"/>
+
+            <label htmlFor="show_update_notifications-switch" className="flex cursor-pointer items-center justify-between gap-4">
+                <div className="flex min-w-0 flex-col">
+                    <span className="text-sm font-medium text-foreground">{t("update:notifications_title")}</span>
+                    <span className="text-xs text-muted-foreground">{t("update:notifications_desc")}</span>
+                </div>
+                <Switch
+                    id="show_update_notifications-switch"
+                    checked={notifyUpdates}
+                    onCheckedChange={(checked) => void changeNotifyUpdates(checked)}
+                />
+            </label>
 
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 

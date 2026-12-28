@@ -2,6 +2,7 @@ import { Sidebar } from "@/components/layout/Sidebar";
 import { TitleBar } from "@/components/layout/TitleBar";
 import { ContentView } from "@/components/layout/ContentView";
 import { LockScreen } from "@/components/views/LockScreen";
+import { UpdateAvailableDialog } from "@/components/views/UpdateAvailableDialog";
 import { Toaster } from "@/components/ui/sonner";
 import { useAuthStore } from "@/store/authStore";
 import { Events } from "@wailsio/runtime";
@@ -127,6 +128,7 @@ export default function App() {
                 )}
 
             </div>
+            <UpdateAvailableDialog isUnlocked={isUnlocked}/>
             <Toaster position="bottom-right" theme="dark" richColors/>
         </div>
     );

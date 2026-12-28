@@ -11,6 +11,14 @@ export class AppSettings {
     "showSidebarToggle": boolean;
     "serverMetrics": boolean;
     "inputBroadcastProtection": boolean;
+    "monitorDebugLog": boolean;
+    "showUpdateNotifications": boolean;
+
+    /**
+     * MonitorLogPath is read-only and filled by GetSettings so the settings page can show where
+     * the monitoring helper writes its diagnostic log.
+     */
+    "monitorLogPath"?: string;
     "hostViewMode": string;
     "groupViewMode": string;
     "appBackgroundColor"?: string;
@@ -53,6 +61,12 @@ export class AppSettings {
         if (!("inputBroadcastProtection" in $$source)) {
             this["inputBroadcastProtection"] = true;
         }
+        if (!("monitorDebugLog" in $$source)) {
+            this["monitorDebugLog"] = false;
+        }
+        if (!("showUpdateNotifications" in $$source)) {
+            this["showUpdateNotifications"] = true;
+        }
         if (!("hostViewMode" in $$source)) {
             this["hostViewMode"] = "";
         }
@@ -70,10 +84,10 @@ export class AppSettings {
      * Creates a new AppSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): AppSettings {
-        const $$createField23_0 = $$createType1;
+        const $$createField27_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("savedPalettes" in $$parsedSource) {
-            $$parsedSource["savedPalettes"] = $$createField23_0($$parsedSource["savedPalettes"]);
+            $$parsedSource["savedPalettes"] = $$createField27_0($$parsedSource["savedPalettes"]);
         }
         return new AppSettings($$parsedSource as Partial<AppSettings>);
     }

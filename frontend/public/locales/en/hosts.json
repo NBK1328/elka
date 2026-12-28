@@ -60,7 +60,7 @@
   "remote_target_port": "Remote target port",
   "local_target_port": "Local target port",
   "remove_forward": "Remove port forward",
-  "forward_help": "For local forwarding, connect to the listen port on this computer. For remote forwarding, connect to the listen port on the SSH server. Tunnels stay active while the terminal session is open.",
+  "forward_help": "For local forwarding, connect to the listen port on this computer. For remote forwarding, connect to the listen port on the SSH server; listening on 0.0.0.0 requires GatewayPorts clientspecified (or yes), AllowTcpForwarding yes and a free port on the server. Tunnels stay active while the terminal session is open.",
   "password_label": "Password",
   "ssh_key_label": "SSH Key",
   "select_key_placeholder": "Select a key...",

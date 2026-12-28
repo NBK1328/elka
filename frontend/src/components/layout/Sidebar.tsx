@@ -1,4 +1,4 @@
-import { Server, Key, KeyRound, FolderTree, Settings } from "lucide-react";
+import { Server, Key, KeyRound, FolderTree, Settings, Activity } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useUIStore, ViewType } from "@/store/uiStore";
 import { cn } from "@/lib/utils";
@@ -6,6 +6,11 @@ import { useTranslation } from "react-i18next";
 import { ServerMetricsPanel } from "@/components/layout/ServerMetricsPanel";
 import type { ReactNode } from "react";
 import { useState } from "react";
+import { useSessionStore } from "@/store/sessionStore";
+import { Service as MonitoringService } from "../../../bindings/elka-desktop/backend/internal/monitoring";
+import { SettingsService } from "../../../bindings/elka-desktop/backend/internal/services/settings";
+import { handleAppError } from "@/lib/error";
+import { toast } from "sonner";
 
 interface SidebarItemProps {
     title: string;
@@ -60,6 +65,23 @@ function SidebarItem({title, active, onClick, children, indicatorClassName}: Sid
 export function Sidebar() {
     const {t} = useTranslation(["hosts", "keys", "credentials", "groups", "settings"]);
     const {activeView, setActiveView, isSidebarVisible, setSelectedHostGroup} = useUIStore();
+    const {sessions, activeSessionId, workspaces, activeWorkspaceID} = useSessionStore();
+
+    const openMonitoring = async () => {
+        const workspace = activeWorkspaceID ? workspaces.find((item) => item.id === activeWorkspaceID) : null;
+        const sessionID = workspace?.activeSessionId || activeSessionId || sessions[0]?.id;
+        const session = sessions.find((item) => item.id === sessionID);
+        if (!session) {
+            toast.error(t("monitoring_no_session", {ns: "settings"}));
+            return;
+        }
+        try {
+            const settings = await SettingsService.GetSettings();
+            await MonitoringService.Open(session.id, session.title || session.config.host, settings.monitorDebugLog === true);
+        } catch (error) {
+            handleAppError(error);
+        }
+    };
 
     return (
         // Only the width is animated: the content lives in an inner block of fixed width, so icons and
@@ -131,6 +153,14 @@ export function Sidebar() {
                 </div>
 
                 <nav className="flex flex-col items-center gap-2">
+                    <SidebarItem
+                        title={t("monitoring_title", {ns: "settings"})}
+                        active={false}
+                        onClick={() => void openMonitoring()}
+                    >
+                        <Activity className="size-5"/>
+                    </SidebarItem>
+
                     <SidebarItem
                         title={t("page_title", {ns: "settings"})}
                         active={activeView === ViewType.Settings}

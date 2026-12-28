@@ -35,6 +35,7 @@ import { HostTransferService } from "../../../bindings/elka-desktop/backend/inte
 import { HOSTS_QUERY_KEY } from "@/hooks/useHosts";
 import { GROUPS_QUERY_KEY } from "@/hooks/useGroups";
 import { UpdateSettingsCard } from "@/components/views/UpdateSettingsCard";
+import { BackupSettingsCard } from "@/components/views/BackupSettingsCard";
 import { PasswordDialog } from "@/components/views/PasswordDialog";
 import { NameDialog } from "@/components/layout/NameDialog";
 
@@ -236,6 +237,8 @@ export function SettingsPage() {
     const [passwordDialogMode, setPasswordDialogMode] = useState<"change" | "set">("change");
     const [isDisablePasswordOpen, setIsDisablePasswordOpen] = useState(false);
     const [disablePassword, setDisablePassword] = useState("");
+    const [monitorDebugLog, setMonitorDebugLog] = useState(false);
+    const [monitorLogPath, setMonitorLogPath] = useState("");
 
     useEffect(() => setAppearanceDraft(appearance), [appearance]);
 
@@ -257,6 +260,8 @@ export function SettingsPage() {
         SettingsService.GetSettings()
             .then((settings) => {
                 setVaultDirectory(settings.vaultDirectory || "");
+                setMonitorDebugLog(settings.monitorDebugLog === true);
+                setMonitorLogPath(settings.monitorLogPath || "");
                 // Guard against a settings file that predates the field, and against a palette whose
                 // name never made it to disk: an empty label would render as a blank dropdown row.
                 setSavedPalettes((settings.savedPalettes || []).filter((palette) => palette.name?.trim()));
@@ -356,6 +361,16 @@ export function SettingsPage() {
             const current = await SettingsService.GetSettings();
             await SettingsService.SaveSettings(new AppSettings({...current, inputBroadcastProtection: enabled}));
             setInputBroadcastProtection(enabled);
+        } catch (error) {
+            handleAppError(error);
+        }
+    };
+
+    const changeMonitorDebugLog = async (enabled: boolean) => {
+        try {
+            const current = await SettingsService.GetSettings();
+            await SettingsService.SaveSettings(new AppSettings({...current, monitorDebugLog: enabled}));
+            setMonitorDebugLog(enabled);
         } catch (error) {
             handleAppError(error);
         }
@@ -678,6 +693,23 @@ export function SettingsPage() {
                         />
                     </label>
 
+                    <label htmlFor="monitor_debug_log-switch" className="flex cursor-pointer items-center justify-between gap-4">
+                        <div className="flex min-w-0 flex-col">
+                            <span className="text-sm font-medium text-foreground">{t("monitor_debug_log_title")}</span>
+                            <span className="text-xs text-muted-foreground">{t("monitor_debug_log_desc")}</span>
+                            {monitorLogPath && (
+                                <span className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground" title={monitorLogPath}>
+                                    {t("monitor_debug_log_path", {path: monitorLogPath})}
+                                </span>
+                            )}
+                        </div>
+                        <Switch
+                            id="monitor_debug_log-switch"
+                            checked={monitorDebugLog}
+                            onCheckedChange={(checked) => void changeMonitorDebugLog(checked)}
+                        />
+                    </label>
+
                     <div className="my-2 h-px w-full bg-border"/>
 
                     <label htmlFor="sidebar_toggle-switch" className="flex cursor-pointer items-center justify-between gap-4">
@@ -839,6 +871,8 @@ export function SettingsPage() {
                 </SettingsCard>
 
                 <UpdateSettingsCard/>
+
+                <BackupSettingsCard/>
 
                 <SettingsCard title={t("host_transfer_title")} description={t("host_transfer_desc")}>
                     <div className="flex flex-wrap items-end justify-between gap-3">
