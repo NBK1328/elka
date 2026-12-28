@@ -8,6 +8,7 @@ import (
 	"elka-desktop/backend/internal/migration"
 	"elka-desktop/backend/internal/monitoring"
 	"elka-desktop/backend/internal/services/auth"
+	"elka-desktop/backend/internal/services/backup"
 	"elka-desktop/backend/internal/services/blob"
 	"elka-desktop/backend/internal/services/settings"
 	"elka-desktop/backend/internal/services/ssh"
@@ -205,6 +206,7 @@ func main() {
 	credentialService := blob.NewCredentialService(queries, v)
 	groupService := blob.NewGroupService(queries, v)
 	updaterService := updater.NewUpdaterService(updaterEmitter, appDir)
+	backupService := backup.NewBackupService(queries, db, v)
 
 	monitorService := monitoring.NewService(sshService, appDir)
 	app.RegisterService(application.NewService(authService))
@@ -217,6 +219,7 @@ func main() {
 	app.RegisterService(application.NewService(groupService))
 	app.RegisterService(application.NewService(settingsService))
 	app.RegisterService(application.NewService(updaterService))
+	app.RegisterService(application.NewService(backupService))
 	app.RegisterService(application.NewService(&WindowControls{mainWindow}))
 
 	// Create a new window with the necessary options.

@@ -268,6 +268,16 @@ func connectSSH(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error)
 	return connectSSHWithTimeout(config, timeout)
 }
 
+// OpenClient opens an authenticated SSH client using the same jump-chain and credential logic as a
+// terminal session. Other services, such as backups over SFTP, use it so they inherit jump hosts
+// and authentication behavior without duplicating the dialer.
+func OpenClient(config *SSHConnectionConfig) (*ssh.Client, []*ssh.Client, error) {
+	if config == nil {
+		return nil, nil, fmt.Errorf("connection config is required")
+	}
+	return connectSSH(config)
+}
+
 func connectSSHWithTimeout(config *SSHConnectionConfig, limit time.Duration) (*ssh.Client, []*ssh.Client, error) {
 	clientConfig, err := newClientConfig(config.Username, config.Password, config.PrivateKey, config.PrivateKeyPassphrase)
 	if err != nil {

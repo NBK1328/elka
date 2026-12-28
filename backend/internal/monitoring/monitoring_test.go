@@ -487,8 +487,11 @@ func TestHistoryCompactionAndLogBufferStayBounded(t *testing.T) {
 		DiskIO:     []DiskIOMetric{{Device: "sda"}},
 		Users:      []LoggedUser{{Name: "root"}},
 	})
-	if sample.CPU != 12.5 || sample.PerCore != nil || sample.Interfaces != nil || sample.Disks != nil || sample.Inodes != nil || sample.DiskIO != nil || sample.Users != nil {
-		t.Fatalf("history sample must keep scalars and drop nested details: %+v", sample)
+	if sample.CPU != 12.5 || sample.PerCore != nil || sample.Interfaces != nil || sample.Disks != nil || sample.Inodes != nil || sample.Users != nil {
+		t.Fatalf("history sample must keep scalars and drop non-disk details: %+v", sample)
+	}
+	if len(sample.DiskIO) != 1 || sample.DiskIO[0].Device != "sda" {
+		t.Fatalf("history sample must keep per-disk series for disk charts: %+v", sample.DiskIO)
 	}
 	history := make([]Sample, 0, SampleBufferLimit)
 	for index := 0; index < SampleBufferLimit+5; index++ {

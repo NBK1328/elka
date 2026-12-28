@@ -35,6 +35,7 @@ import { HostTransferService } from "../../../bindings/elka-desktop/backend/inte
 import { HOSTS_QUERY_KEY } from "@/hooks/useHosts";
 import { GROUPS_QUERY_KEY } from "@/hooks/useGroups";
 import { UpdateSettingsCard } from "@/components/views/UpdateSettingsCard";
+import { BackupSettingsCard } from "@/components/views/BackupSettingsCard";
 import { PasswordDialog } from "@/components/views/PasswordDialog";
 import { NameDialog } from "@/components/layout/NameDialog";
 
@@ -870,6 +871,8 @@ export function SettingsPage() {
                 </SettingsCard>
 
                 <UpdateSettingsCard/>
+
+                <BackupSettingsCard/>
 
                 <SettingsCard title={t("host_transfer_title")} description={t("host_transfer_desc")}>
                     <div className="flex flex-wrap items-end justify-between gap-3">

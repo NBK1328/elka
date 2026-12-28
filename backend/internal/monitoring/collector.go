@@ -13,7 +13,7 @@ import (
 	"elka-desktop/backend/internal/services/ssh"
 )
 
-const monitorMarker = "@elka-monitor@"
+const monitorMarker = "@monitor-frame@"
 
 // monitorCollectorCommandTemplate reads /proc directly in one awk process per tick plus a single df. That
 // keeps the remote cost to a few shell forks per second instead of spawning top/vmstat/iostat each

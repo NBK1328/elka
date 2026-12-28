@@ -1045,13 +1045,13 @@ func (m *monitorApp) takeSnapshot() {
 }
 
 // compactHistorySample strips the variable-length detail slices that only the latest sample
-// needs. Scalar chart series remain untouched.
+// needs. Scalar chart series remain untouched, and DiskIO is kept so the overview can draw a
+// latency history graph for every disk device.
 func compactHistorySample(sample Sample) Sample {
 	sample.PerCore = nil
 	sample.Interfaces = nil
 	sample.Disks = nil
 	sample.Inodes = nil
-	sample.DiskIO = nil
 	sample.Users = nil
 	return sample
 }

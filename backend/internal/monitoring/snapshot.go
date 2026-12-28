@@ -336,6 +336,8 @@ type chartSpec struct {
 	Warn        float64
 	Crit        float64
 	Max         float64
+	// DiskDevice marks a per-device disk chart; empty for aggregate charts.
+	DiskDevice string
 }
 
 func renderHTMLSnapshot(snapshot Snapshot) string {

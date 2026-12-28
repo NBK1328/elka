@@ -21,7 +21,7 @@ const (
 	systemProcessesCommand        = `LC_ALL=C ps -eo pid,ppid,user,pcpu,pmem,rss,stat,etime,args 2>&1`
 	systemProcessSnapshotsCommand = `pagesize=$(getconf PAGESIZE 2>/dev/null || echo 4096)
 clk=$(getconf CLK_TCK 2>/dev/null || echo 100)
-printf '__ELKA_PROC_SNAP_1__\n'
+printf '__PROC_SNAP_1__\n'
 LC_ALL=C awk -v pagesize="$pagesize" -v clk="$clk" '
 FILENAME == "/proc/uptime" { print "UPTIME", $1; next }
 FILENAME == "/proc/meminfo" && $1 == "MemTotal:" { print "MEMTOTAL", $2; next }
@@ -38,7 +38,7 @@ FILENAME ~ /^\/proc\/[0-9]+\/stat$/ {
 }
 END { printf "HZ %d\n", clk }
 ' /proc/uptime /proc/meminfo /proc/[0-9]*/stat 2>/dev/null
-printf '__ELKA_PROC_SNAP_2__\n'
+printf '__PROC_SNAP_2__\n'
 sleep 3
 LC_ALL=C awk -v pagesize="$pagesize" -v clk="$clk" '
 FILENAME == "/proc/uptime" { print "UPTIME", $1; next }
@@ -271,11 +271,11 @@ func parseSystemProcessSnapshots(output string) (systemProcSnapshot, systemProcS
 	for _, line := range strings.Split(output, "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch trimmed {
-		case "__ELKA_PROC_SNAP_1__":
+		case "__PROC_SNAP_1__":
 			current = &first
 			seenFirst = true
 			continue
-		case "__ELKA_PROC_SNAP_2__":
+		case "__PROC_SNAP_2__":
 			current = &second
 			seenSecond = true
 			continue

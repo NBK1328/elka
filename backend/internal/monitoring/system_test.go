@@ -242,12 +242,12 @@ func TestDecimateChartSeriesIsStableWhenWindowSlides(t *testing.T) {
 }
 
 func TestSystemProcessSnapshotsComputeCurrentCPUAndMemory(t *testing.T) {
-	output := `__ELKA_PROC_SNAP_1__
+	output := `__PROC_SNAP_1__
 UPTIME 100.0
 HZ 100
 MEMTOTAL 8000000
 PROC 42 100 500 2048
-__ELKA_PROC_SNAP_2__
+__PROC_SNAP_2__
 UPTIME 101.0
 HZ 100
 MEMTOTAL 8000000

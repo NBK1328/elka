@@ -39,7 +39,66 @@ func chartSpecs(c Thresholds) []chartSpec {
 		{Title: "Memory dirty / writeback", Unit: "B", Color: "#e879f9", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.MemDirtyBytes, s.MemWritebackBytes} }},
 	}
 }
+func diskMetricByDevice(sample Sample, device string) (DiskIOMetric, bool) {
+	for _, disk := range sample.DiskIO {
+		if disk.Device == device {
+			return disk, true
+		}
+	}
+	return DiskIOMetric{}, false
+}
+
+func diskChartSpec(device string, c Thresholds) chartSpec {
+	return chartSpec{
+		Title:       "Disk await · " + device,
+		Unit:        "ms",
+		Color:       "#fbbf24",
+		Warn:        c.DiskAwaitWarn,
+		Crit:        c.DiskAwaitCrit,
+		SeriesCount: 3,
+		DiskDevice:  device,
+		Series: func(s Sample) [4]float64 {
+			metric, ok := diskMetricByDevice(s, device)
+			if !ok {
+				return [4]float64{-1, -1, -1, -1}
+			}
+			return [4]float64{metric.AwaitMs, metric.ReadAwaitMs, metric.WriteAwaitMs}
+		},
+	}
+}
+
+func diskChartSpecs(history []Sample, current Sample, hasCurrent bool, c Thresholds) []chartSpec {
+	seen := make(map[string]bool)
+	if hasCurrent {
+		for _, disk := range current.DiskIO {
+			seen[disk.Device] = true
+		}
+	}
+	for _, sample := range history {
+		for _, disk := range sample.DiskIO {
+			seen[disk.Device] = true
+		}
+	}
+	devices := make([]string, 0, len(seen))
+	for device := range seen {
+		devices = append(devices, device)
+	}
+	sort.Strings(devices)
+	specs := make([]chartSpec, 0, len(devices))
+	for _, device := range devices {
+		specs = append(specs, diskChartSpec(device, c))
+	}
+	return specs
+}
+
 func chartValueText(spec chartSpec, sample Sample) string {
+	if spec.DiskDevice != "" {
+		metric, ok := diskMetricByDevice(sample, spec.DiskDevice)
+		if !ok {
+			return "—"
+		}
+		return fmt.Sprintf("%.2f мс", metric.AwaitMs)
+	}
 	switch spec.Title {
 	case "CPU":
 		return formatPercent(sample.CPU)
@@ -57,7 +116,7 @@ func chartValueText(spec chartSpec, sample Sample) string {
 		if sample.DiskAwaitMax < 0 {
 			return "—"
 		}
-		return fmt.Sprintf("макс %.1f мс · сред. %.1f мс", sample.DiskAwaitMax, sample.DiskAwaitAvg)
+		return fmt.Sprintf("макс %.1f мс · среднее по дискам %.1f мс", sample.DiskAwaitMax, sample.DiskAwaitAvg)
 	case "Disk throughput":
 		if sample.DiskReadBps < 0 {
 			return "—"
@@ -104,6 +163,9 @@ func chartValueText(spec chartSpec, sample Sample) string {
 }
 
 func chartSubtitle(spec chartSpec, sample Sample, cores int, thresholds Thresholds) string {
+	if spec.DiskDevice != "" {
+		return fmt.Sprintf("Устройство %s · await / r_await / w_await · порог %.1f / %.1f мс", spec.DiskDevice, spec.Warn, spec.Crit)
+	}
 	switch spec.Title {
 	case "CPU":
 		return fmt.Sprintf("Загрузка всех ядер · порог %.0f%% / %.0f%%", spec.Warn, spec.Crit)
@@ -185,6 +247,20 @@ func chartLegend(spec chartSpec, sample Sample, hasCurrent bool) []legendItem {
 		}
 		return label + " " + value
 	}
+	if spec.DiskDevice != "" {
+		metric, ok := diskMetricByDevice(sample, spec.DiskDevice)
+		value := func(v float64) string {
+			if !ok {
+				return "—"
+			}
+			return fmt.Sprintf("%.2f мс", v)
+		}
+		return []legendItem{
+			{Label: withValue("await", value(metric.AwaitMs)), Color: colors[0]},
+			{Label: withValue("r_await", value(metric.ReadAwaitMs)), Color: colors[1]},
+			{Label: withValue("w_await", value(metric.WriteAwaitMs)), Color: colors[2]},
+		}
+	}
 	switch spec.Title {
 	case "Memory / Swap":
 		return []legendItem{
@@ -205,7 +281,7 @@ func chartLegend(spec chartSpec, sample Sample, hasCurrent bool) []legendItem {
 	case "Disk await":
 		return []legendItem{
 			{Label: withValue("макс", fmt.Sprintf("%.1f мс", sample.DiskAwaitMax)), Color: colors[0]},
-			{Label: withValue("среднее", fmt.Sprintf("%.1f мс", sample.DiskAwaitAvg)), Color: colors[1]},
+			{Label: withValue("среднее по дискам", fmt.Sprintf("%.1f мс", sample.DiskAwaitAvg)), Color: colors[1]},
 		}
 	case "Disk throughput":
 		return []legendItem{
@@ -256,24 +332,32 @@ func chartLegend(spec chartSpec, sample Sample, hasCurrent bool) []legendItem {
 
 func chartStatus(spec chartSpec, sample Sample, cores int) string {
 	value := 0.0
-	switch spec.Title {
-	case "CPU":
-		value = sample.CPU
-	case "IOWait":
-		value = sample.IOWait
-	case "Load average":
-		value = sample.Load1
-		if cores > 0 {
-			value = sample.Load1 / float64(cores)
+	if spec.DiskDevice != "" {
+		metric, ok := diskMetricByDevice(sample, spec.DiskDevice)
+		if !ok {
+			return ""
 		}
-	case "Memory / Swap":
-		value = math.Max(sample.Memory, sample.Swap)
-	case "Disk (/)":
-		value = sample.Disk
-	case "Disk await":
-		value = sample.DiskAwaitMax
-	default:
-		return ""
+		value = metric.AwaitMs
+	} else {
+		switch spec.Title {
+		case "CPU":
+			value = sample.CPU
+		case "IOWait":
+			value = sample.IOWait
+		case "Load average":
+			value = sample.Load1
+			if cores > 0 {
+				value = sample.Load1 / float64(cores)
+			}
+		case "Memory / Swap":
+			value = math.Max(sample.Memory, sample.Swap)
+		case "Disk (/)":
+			value = sample.Disk
+		case "Disk await":
+			value = sample.DiskAwaitMax
+		default:
+			return ""
+		}
 	}
 	if value < 0 {
 		return ""
@@ -401,6 +485,11 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 			return m.chartCard(gtx, spec, history, chartWindow, current, hasCurrent, cores, thresholds)
 		}
 	}
+	chartForSpec := func(spec chartSpec) layout.Widget {
+		return func(gtx layout.Context) layout.Dimensions {
+			return m.chartCard(gtx, spec, history, chartWindow, current, hasCurrent, cores, thresholds)
+		}
+	}
 
 	rows := []layout.Widget{
 		// The summary is always the first block on the overview page.
@@ -418,6 +507,9 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 		},
 		func(gtx layout.Context) layout.Dimensions {
 			return m.dashboardRow(gtx, chart("Disk await"), chart("Disk throughput"))
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			return m.diskIOCard(gtx, current, hasCurrent)
 		},
 		// Disk space is presented as a table, not as a graph. The network plot takes the full row.
 		func(gtx layout.Context) layout.Dimensions {
@@ -446,6 +538,29 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 				func(gtx layout.Context) layout.Dimensions { return m.disksCard(gtx, current, hasCurrent, thresholds) },
 			)
 		},
+	}
+
+	// Per-disk latency history cards live right below the aggregate disk charts, above the disk table.
+	diskSpecs := diskChartSpecs(history, current, hasCurrent, thresholds)
+	if len(diskSpecs) > 0 {
+		diskRows := make([]layout.Widget, 0, (len(diskSpecs)+1)/2)
+		for index := 0; index < len(diskSpecs); index += 2 {
+			leftSpec := diskSpecs[index]
+			if index+1 < len(diskSpecs) {
+				rightSpec := diskSpecs[index+1]
+				diskRows = append(diskRows, func(gtx layout.Context) layout.Dimensions {
+					return m.dashboardRow(gtx, chartForSpec(leftSpec), chartForSpec(rightSpec))
+				})
+			} else {
+				diskRows = append(diskRows, chartForSpec(leftSpec))
+			}
+		}
+		const insertAt = 5
+		nextRows := make([]layout.Widget, 0, len(rows)+len(diskRows))
+		nextRows = append(nextRows, rows[:insertAt]...)
+		nextRows = append(nextRows, diskRows...)
+		nextRows = append(nextRows, rows[insertAt:]...)
+		rows = nextRows
 	}
 
 	return layout.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -620,6 +735,9 @@ func (m *monitorApp) legendRow(gtx layout.Context, items []legendItem) layout.Di
 }
 
 func chartAxisCaption(spec chartSpec) string {
+	if spec.DiskDevice != "" {
+		return "await, мс"
+	}
 	switch spec.Title {
 	case "CPU":
 		return "CPU, %"
@@ -1600,6 +1718,18 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 			}))
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 		}
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				summary := fmt.Sprintf("Устройств: %d", len(sample.DiskIO))
+				if sample.DiskAwaitAvg >= 0 {
+					summary += fmt.Sprintf(" · среднее по дискам: %.1f мс", sample.DiskAwaitAvg)
+				}
+				if sample.DiskAwaitMax >= 0 {
+					summary += fmt.Sprintf(" · макс.: %.1f мс", sample.DiskAwaitMax)
+				}
+				return m.label(gtx, summary, 12, colorMuted)
+			})
+		}))
 		header := func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				cell := func(text string, weight float32) layout.FlexChild {
@@ -1621,11 +1751,7 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 		}
 		children = append(children, layout.Rigid(header))
 		disks := append([]DiskIOMetric(nil), sample.DiskIO...)
-		limit := len(disks)
-		if limit > 12 {
-			limit = 12
-		}
-		for _, disk := range disks[:limit] {
+		for _, disk := range disks {
 			disk := disk
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -1661,13 +1787,6 @@ func (m *monitorApp) diskIOCard(gtx layout.Context, sample Sample, hasCurrent bo
 						cell(formatRate(disk.ReadBytesPerSec), 0.9, colorMuted, 10),
 						cell(formatRate(disk.WriteBytesPerSec), 0.9, colorMuted, 10),
 					)
-				})
-			}))
-		}
-		if len(disks) > limit {
-			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return m.label(gtx, fmt.Sprintf("… и ещё %d устройств", len(disks)-limit), 12, colorMuted)
 				})
 			}))
 		}

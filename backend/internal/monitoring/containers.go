@@ -429,33 +429,33 @@ func containerPollCommand(runtime ContainerRuntime, inspectIDs ...string) string
 		}
 	}
 	if runtime.Kind == "podman" {
-		appendSection("__ELKA_LIST__", runtime.Command+" ps -a --no-trunc --format json")
-		appendSection("__ELKA_STATS__", runtime.Command+" stats --no-stream --format json")
+		appendSection("__SECTION_LIST__", runtime.Command+" ps -a --no-trunc --format json")
+		appendSection("__SECTION_STATS__", runtime.Command+" stats --no-stream --format json")
 	} else {
-		appendSection("__ELKA_LIST__", runtime.Command+" ps -a --no-trunc --format '{{json .}}'")
-		appendSection("__ELKA_STATS__", runtime.Command+" stats --no-stream --no-trunc --format '{{json .}}'")
+		appendSection("__SECTION_LIST__", runtime.Command+" ps -a --no-trunc --format '{{json .}}'")
+		appendSection("__SECTION_STATS__", runtime.Command+" stats --no-stream --no-trunc --format '{{json .}}'")
 	}
 	if runtime.ComposeCommand != "" {
-		appendSection("__ELKA_COMPOSE__", runtime.ComposeCommand+" ls --all --format json")
+		appendSection("__SECTION_COMPOSE__", runtime.ComposeCommand+" ls --all --format json")
 	} else {
-		appendSection("__ELKA_COMPOSE__", "")
+		appendSection("__SECTION_COMPOSE__", "")
 	}
 	if runtime.Kind == "docker" && runtime.SwarmState == "active" && runtime.SwarmManager {
-		appendSection("__ELKA_SERVICES__", runtime.Command+" service ls --format '{{json .}}'")
-		appendSection("__ELKA_NODES__", runtime.Command+" node ls --format '{{json .}}'")
-		appendSection("__ELKA_STACKS__", runtime.Command+" stack ls --format '{{json .}}'")
+		appendSection("__SECTION_SERVICES__", runtime.Command+" service ls --format '{{json .}}'")
+		appendSection("__SECTION_NODES__", runtime.Command+" node ls --format '{{json .}}'")
+		appendSection("__SECTION_STACKS__", runtime.Command+" stack ls --format '{{json .}}'")
 	} else {
-		appendSection("__ELKA_SERVICES__", "")
-		appendSection("__ELKA_NODES__", "")
-		appendSection("__ELKA_STACKS__", "")
+		appendSection("__SECTION_SERVICES__", "")
+		appendSection("__SECTION_NODES__", "")
+		appendSection("__SECTION_STACKS__", "")
 	}
 	inspectAllFormat := "'{{.Id}}|{{.State.StartedAt}}|{{.State.FinishedAt}}|{{.RestartCount}}|{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}'"
-	appendSection("__ELKA_INSPECT_ALL__", runtime.Command+" inspect --format "+inspectAllFormat+" $("+runtime.Command+" ps -aq --no-trunc)")
+	appendSection("__SECTION_INSPECT_ALL__", runtime.Command+" inspect --format "+inspectAllFormat+" $("+runtime.Command+" ps -aq --no-trunc)")
 	inspectCommand := ""
 	if len(inspectIDs) > 0 && containerIDPattern.MatchString(inspectIDs[0]) {
 		inspectCommand = runtime.Command + " inspect " + shellQuote(inspectIDs[0])
 	}
-	appendSection("__ELKA_INSPECT__", inspectCommand)
+	appendSection("__SECTION_INSPECT__", inspectCommand)
 	return b.String()
 }
 
@@ -472,7 +472,7 @@ func splitContainerSections(output string) map[string]string {
 	for _, line := range strings.Split(output, "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch trimmed {
-		case "__ELKA_LIST__", "__ELKA_STATS__", "__ELKA_COMPOSE__", "__ELKA_SERVICES__", "__ELKA_NODES__", "__ELKA_STACKS__", "__ELKA_INSPECT_ALL__", "__ELKA_INSPECT__":
+		case "__SECTION_LIST__", "__SECTION_STATS__", "__SECTION_COMPOSE__", "__SECTION_SERVICES__", "__SECTION_NODES__", "__SECTION_STACKS__", "__SECTION_INSPECT_ALL__", "__SECTION_INSPECT__":
 			flush()
 			current = trimmed
 			continue
@@ -1081,8 +1081,8 @@ func parseContainerInspectAllSection(output string) map[string]ContainerDetails 
 
 func parseContainerPollOutput(runtime ContainerRuntime, output string) containerSnapshot {
 	sections := splitContainerSections(output)
-	containers := parseContainersSection(runtime, sections["__ELKA_LIST__"])
-	stats := parseContainerStatsSection(sections["__ELKA_STATS__"])
+	containers := parseContainersSection(runtime, sections["__SECTION_LIST__"])
+	stats := parseContainerStatsSection(sections["__SECTION_STATS__"])
 	for index := range containers {
 		if stat, ok := lookupContainerStat(stats, containers[index]); ok {
 			containers[index].HasStats = true
@@ -1097,7 +1097,7 @@ func parseContainerPollOutput(runtime ContainerRuntime, output string) container
 			containers[index].PIDs = stat.PIDs
 		}
 	}
-	inspectAll := parseContainerInspectAllSection(sections["__ELKA_INSPECT_ALL__"])
+	inspectAll := parseContainerInspectAllSection(sections["__SECTION_INSPECT_ALL__"])
 	for index := range containers {
 		if details, ok := inspectAll[containers[index].ID]; ok {
 			containers[index].HasInspect = true
@@ -1107,14 +1107,14 @@ func parseContainerPollOutput(runtime ContainerRuntime, output string) container
 			containers[index].RestartPolicy = details.RestartPolicy
 		}
 	}
-	compose := mergeComposeProjects(parseComposeProjectsSection(sections["__ELKA_COMPOSE__"]), containers)
+	compose := mergeComposeProjects(parseComposeProjectsSection(sections["__SECTION_COMPOSE__"]), containers)
 	return containerSnapshot{
 		Containers:      containers,
 		Compose:         compose,
-		SwarmServices:   parseSwarmServicesSection(sections["__ELKA_SERVICES__"]),
-		SwarmNodes:      parseSwarmNodesSection(sections["__ELKA_NODES__"]),
-		SwarmStacks:     parseSwarmStacksSection(sections["__ELKA_STACKS__"]),
-		SelectedDetails: parseContainerInspectOutput(sections["__ELKA_INSPECT__"]),
+		SwarmServices:   parseSwarmServicesSection(sections["__SECTION_SERVICES__"]),
+		SwarmNodes:      parseSwarmNodesSection(sections["__SECTION_NODES__"]),
+		SwarmStacks:     parseSwarmStacksSection(sections["__SECTION_STACKS__"]),
+		SelectedDetails: parseContainerInspectOutput(sections["__SECTION_INSPECT__"]),
 	}
 }
 

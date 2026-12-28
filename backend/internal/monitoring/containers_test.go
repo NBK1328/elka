@@ -19,21 +19,21 @@ import (
 
 func TestParseDockerContainerPollOutput(t *testing.T) {
 	runtime := ContainerRuntime{Kind: "docker", Command: "docker", ComposeCommand: "docker compose", SwarmState: "active", SwarmManager: true}
-	output := `__ELKA_LIST__
+	output := `__SECTION_LIST__
 {"ID":"abcdef1234567890","Names":"web","Image":"nginx:latest","Command":"nginx","State":"running","Status":"Up 2 hours (healthy)","Ports":"0.0.0.0:80->80/tcp","RunningFor":"2 hours","Labels":"com.docker.compose.project=shop,com.docker.compose.service=web,com.docker.swarm.service.name=web-svc"}
 {"ID":"fedcba0987654321","Names":"db","Image":"postgres:16","State":"exited","Status":"Exited (0) 1 hour ago","Labels":"com.docker.compose.project=shop,com.docker.compose.service=db"}
-__ELKA_STATS__
+__SECTION_STATS__
 {"ID":"abcdef1234567890","Name":"web","CPUPerc":"12.50%","MemUsage":"50MiB / 1GiB","MemPerc":"4.88%","NetIO":"1.2kB / 3.4kB","BlockIO":"100kB / 200kB","PIDs":"4"}
-__ELKA_INSPECT_ALL__
+__SECTION_INSPECT_ALL__
 abcdef1234567890|2026-12-25T05:00:00Z|0001-01-01T00:00:00Z|3|running|unless-stopped
 fedcba0987654321|2026-12-24T05:00:00Z|2026-12-24T06:00:00Z|0|exited|no
-__ELKA_COMPOSE__
+__SECTION_COMPOSE__
 {"Name":"shop","Status":"running(1)","ConfigFiles":"/srv/shop/compose.yml"}
-__ELKA_SERVICES__
+__SECTION_SERVICES__
 {"ID":"svc1","Name":"api","Mode":"replicated","Replicas":"2/2","Image":"api:latest","Ports":"80"}
-__ELKA_NODES__
+__SECTION_NODES__
 {"ID":"node1","Hostname":"node-1","Status":"Ready","Availability":"Active","ManagerStatus":"Leader","EngineVersion":"24.0.7"}
-__ELKA_STACKS__
+__SECTION_STACKS__
 {"Name":"prod","Services":"2","Orchestrator":"swarm"}
 `
 	snapshot := parseContainerPollOutput(runtime, output)
@@ -83,9 +83,9 @@ __ELKA_STACKS__
 
 func TestParsePodmanContainerPollOutput(t *testing.T) {
 	runtime := ContainerRuntime{Kind: "podman", Command: "podman"}
-	output := `__ELKA_LIST__
+	output := `__SECTION_LIST__
 [{"Id":"pod111111111","Names":["api"],"Image":"alpine","State":"running","Status":"Up 5 minutes","Labels":{"com.docker.compose.project":"p","com.docker.compose.service":"api"}}]
-__ELKA_STATS__
+__SECTION_STATS__
 [{"id":"pod111111111","name":"api","cpu":"2.5%","mem_usage":"10MiB / 100MiB","mem_percent":"10%","net_input":100,"net_output":200,"block_input":300,"block_output":400,"pids":2}]
 `
 	snapshot := parseContainerPollOutput(runtime, output)
@@ -107,7 +107,7 @@ __ELKA_STATS__
 func TestContainerPollCommandsContainSections(t *testing.T) {
 	docker := ContainerRuntime{Kind: "docker", Command: "sudo -n docker", ComposeCommand: "sudo -n docker compose", SwarmState: "active", SwarmManager: true}
 	command := containerPollCommand(docker)
-	for _, needle := range []string{"__ELKA_LIST__", "__ELKA_STATS__", "__ELKA_COMPOSE__", "__ELKA_SERVICES__", "__ELKA_NODES__", "__ELKA_STACKS__", "__ELKA_INSPECT_ALL__", "__ELKA_INSPECT__", "sudo -n docker ps -a", "sudo -n docker stats --no-stream", "sudo -n docker service ls", "sudo -n docker compose ls", "sudo -n docker inspect --format"} {
+	for _, needle := range []string{"__SECTION_LIST__", "__SECTION_STATS__", "__SECTION_COMPOSE__", "__SECTION_SERVICES__", "__SECTION_NODES__", "__SECTION_STACKS__", "__SECTION_INSPECT_ALL__", "__SECTION_INSPECT__", "sudo -n docker ps -a", "sudo -n docker stats --no-stream", "sudo -n docker service ls", "sudo -n docker compose ls", "sudo -n docker inspect --format"} {
 		if !strings.Contains(command, needle) {
 			t.Fatalf("docker poll command missing %q:\n%s", needle, command)
 		}
