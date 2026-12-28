@@ -134,10 +134,19 @@ type monitorApp struct {
 	cmdJumps  []*xssh.Client
 
 	// Snapshot.
-	snapshotClick    widget.Clickable
-	snapshotStatus   string
-	themeName        string
-	themeToggleClick widget.Clickable
+	snapshotClick                    widget.Clickable
+	snapshotStatus                   string
+	snapshotStatusToken              int
+	snapshotDialogOpen               bool
+	snapshotUseSelectedRange         bool
+	snapshotIncludeProcesses         widget.Bool
+	snapshotIncludeCoreProcesses     widget.Bool
+	snapshotDialogRangeAllClick      widget.Clickable
+	snapshotDialogRangeSelectedClick widget.Clickable
+	snapshotDialogCancelClick        widget.Clickable
+	snapshotDialogSaveClick          widget.Clickable
+	themeName                        string
+	themeToggleClick                 widget.Clickable
 
 	// Throttles UI invalidation while a log/tool stream is producing many lines.
 	invalidMu      sync.Mutex
@@ -817,8 +826,12 @@ func (m *monitorApp) layout(gtx layout.Context) {
 }
 
 func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
-	if m.snapshotClick.Clicked(gtx) {
-		m.takeSnapshot()
+	if m.snapshotClick.Clicked(gtx) && !m.snapshotDialogOpen {
+		m.snapshotDialogOpen = true
+		m.snapshotUseSelectedRange = false
+		m.snapshotIncludeProcesses.Value = false
+		m.snapshotIncludeCoreProcesses.Value = false
+		m.invalidate()
 	}
 	if m.themeToggleClick.Clicked(gtx) {
 		m.toggleTheme()
@@ -826,22 +839,32 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				m.mu.RLock()
+				status := m.status
+				errText := m.lastError
+				snapshotStatus := m.snapshotStatus
+				m.mu.RUnlock()
+				children := []layout.FlexChild{
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return m.label(gtx, "Elka Monitoring — "+m.cfg.Title, 20, colorFg)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						m.mu.RLock()
-						status := m.status
-						errText := m.lastError
-						m.mu.RUnlock()
 						text := fmt.Sprintf("Хост: %s · %s", m.cfg.Host, status)
 						if errText != "" {
 							text += " · " + errText
 						}
 						return m.label(gtx, text, 14, colorMuted)
 					}),
-				)
+				}
+				if snapshotStatus != "" {
+					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						label := material.Label(m.theme, 13, snapshotStatus)
+						label.Color = colorMuted
+						label.MaxLines = 1
+						return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, label.Layout)
+					}))
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				themeLabel := "Светлая тема"
@@ -866,9 +889,6 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 }
 
 func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
-	m.mu.RLock()
-	snapshotStatus := m.snapshotStatus
-	m.mu.RUnlock()
 	return layout.Inset{Bottom: unit.Dp(10), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
@@ -892,24 +912,16 @@ func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							if m.tabClicks[index].Clicked(gtx) {
 								m.activeTab = index
+								m.snapshotDialogOpen = false
 							}
 							return m.pillButton(gtx, &m.tabClicks[index], title, m.activeTab == index, 14,
 								layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(14), Right: unit.Dp(14)},
 								color.NRGBA{}, colorInput, colorAccent)
 						}))
 					}
-					if snapshotStatus != "" {
-						children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							label := material.Label(m.theme, 13, snapshotStatus)
-							label.Color = colorMuted
-							label.MaxLines = 1
-							return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, label.Layout)
-						}))
-					} else {
-						children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
-						}))
-					}
+					children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
+					}))
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(unit.Dp(4))}.Layout(gtx, children...)
 				})
 			}),
@@ -918,6 +930,9 @@ func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 }
 
 func (m *monitorApp) layoutContent(gtx layout.Context) layout.Dimensions {
+	if m.snapshotDialogOpen {
+		return m.layoutSnapshotDialog(gtx)
+	}
 	switch m.activeTab {
 	case tabOverview:
 		return m.layoutOverview(gtx)
@@ -985,13 +1000,40 @@ func (m *monitorApp) card(gtx layout.Context, child layout.Widget) layout.Dimens
 	)
 }
 
-func (m *monitorApp) takeSnapshot() {
+func (m *monitorApp) setSnapshotStatus(status string, clearAfter time.Duration) {
+	m.mu.Lock()
+	m.snapshotStatus = status
+	m.snapshotStatusToken++
+	token := m.snapshotStatusToken
+	m.mu.Unlock()
+	m.invalidate()
+	if clearAfter <= 0 {
+		return
+	}
+	time.AfterFunc(clearAfter, func() {
+		m.mu.Lock()
+		if m.snapshotStatusToken == token {
+			m.snapshotStatus = ""
+		}
+		m.mu.Unlock()
+		m.invalidate()
+	})
+}
+
+func (m *monitorApp) takeSnapshot(options SnapshotOptions) {
 	m.mu.RLock()
+	history := m.history
+	historyRange := "Весь буфер"
+	if options.UseSelectedRange {
+		history, _ = buildChartWindow(m.history, m.chartMinutes, time.Now().UnixMilli())
+		historyRange = fmt.Sprintf("Выбранный диапазон на графиках: %s мин", formatMinutes(m.chartMinutes))
+	}
 	snapshot := Snapshot{
 		GeneratedAt:    time.Now().Format(time.RFC3339),
 		Host:           m.cfg.Host,
 		Title:          m.cfg.Title,
-		SampleCount:    len(m.history),
+		Range:          historyRange,
+		SampleCount:    len(history),
 		BufferLimit:    SampleBufferLimit,
 		LogBufferLimit: LogBufferLimit,
 		Thresholds:     m.thresholds,
@@ -1005,42 +1047,56 @@ func (m *monitorApp) takeSnapshot() {
 		snapshot.Disks = append([]DiskSample(nil), current.Disks...)
 		snapshot.Interfaces = append([]InterfaceSample(nil), current.Interfaces...)
 	}
-	snapshot.History = make([]Sample, len(m.history))
-	copy(snapshot.History, m.history)
+	snapshot.History = append([]Sample(nil), history...)
 	m.mu.RUnlock()
 
-	m.mu.Lock()
-	m.snapshotStatus = "Выбор папки для снапшота…"
-	m.mu.Unlock()
-	m.invalidate()
+	m.setSnapshotStatus("Выбор папки для снапшота…", 0)
 	go func() {
 		directory, err := chooseSnapshotDirectory()
 		if err != nil {
-			m.mu.Lock()
-			m.snapshotStatus = "Ошибка выбора папки: " + err.Error()
-			m.mu.Unlock()
-			m.invalidate()
+			m.setSnapshotStatus("Ошибка выбора папки: "+err.Error(), 10*time.Second)
 			return
 		}
 		if directory == "" {
-			m.mu.Lock()
-			m.snapshotStatus = "Сохранение снапшота отменено"
-			m.mu.Unlock()
-			m.invalidate()
+			m.setSnapshotStatus("Сохранение снапшота отменено", 4*time.Second)
 			return
 		}
-		files, err := WriteSnapshot(directory, m.cfg.Host, snapshot)
+		if options.IncludeProcesses || options.IncludeCoreProcesses {
+			m.setSnapshotStatus("Получение данных процессов…", 0)
+			ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+			defer cancel()
+			if options.IncludeProcesses {
+				processes, loadErr := loadSystemData(m, ctx, fetchSystemProcesses)
+				if loadErr != nil {
+					m.setSnapshotStatus("Ошибка снапшота: "+loadErr.Error(), 10*time.Second)
+					return
+				}
+				snapshot.Processes = processes
+			}
+			if options.IncludeCoreProcesses {
+				cores := 1
+				if snapshot.Current != nil && snapshot.Current.Cores > 0 {
+					cores = snapshot.Current.Cores
+				}
+				groups, loadErr := loadSystemData(m, ctx, func(ctx context.Context, client *xssh.Client) ([]CoreProcessGroup, error) {
+					return listProcessesByCore(ctx, client, cores)
+				})
+				if loadErr != nil {
+					m.setSnapshotStatus("Ошибка снапшота: "+loadErr.Error(), 10*time.Second)
+					return
+				}
+				snapshot.PerCoreProcesses = groups
+			}
+		}
+		_, err = WriteSnapshot(directory, m.cfg.Host, snapshot)
 		// Snapshot encoding used a temporary copy of the history and rendered reports. Return
 		// those pages to the OS right after the save instead of leaving the helper's RSS elevated.
 		debug.FreeOSMemory()
-		m.mu.Lock()
 		if err != nil {
-			m.snapshotStatus = "Ошибка снапшота: " + err.Error()
-		} else {
-			m.snapshotStatus = "Сохранено в " + directory + ": " + files.JSON + " · " + files.Text + " · " + files.HTML
+			m.setSnapshotStatus("Ошибка снапшота: "+err.Error(), 10*time.Second)
+			return
 		}
-		m.mu.Unlock()
-		m.invalidate()
+		m.setSnapshotStatus("Снапшот сохранён", 5*time.Second)
 	}()
 }
 

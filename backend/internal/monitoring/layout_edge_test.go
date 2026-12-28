@@ -98,6 +98,9 @@ func TestLayoutEdgeSamples(t *testing.T) {
 			m.layout(gtx)
 		}()
 	}
+	m.snapshotDialogOpen = true
+	m.layout(gtx)
+	m.snapshotDialogOpen = false
 	for subtab := 0; subtab <= 2; subtab++ {
 		m.activeTab = tabSystem
 		m.systemSubtabs = subtab

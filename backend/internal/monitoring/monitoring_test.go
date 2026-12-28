@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -158,6 +159,46 @@ func TestParseCoreProcessesFiltersSelectedCore(t *testing.T) {
 	}
 }
 
+func TestParseCoreProcessGroupsIncludesEveryCore(t *testing.T) {
+	output := "  101   0  5.0  1.5  nginx: worker\n  202   2  9.0  2.0  postgres\n  303   0  1.0  0.5  bash\n"
+	groups := parseCoreProcessGroups(output, 4)
+	if len(groups) != 4 {
+		t.Fatalf("expected groups for all 4 cores, got %+v", groups)
+	}
+	for index, group := range groups {
+		if group.Core != index || group.Name != fmt.Sprintf("cpu%d", index) {
+			t.Fatalf("unexpected group %d: %+v", index, group)
+		}
+	}
+	if len(groups[0].Processes) != 2 || len(groups[1].Processes) != 0 || len(groups[2].Processes) != 1 {
+		t.Fatalf("unexpected per-core processes: %+v", groups)
+	}
+}
+
+func TestSnapshotStatusAutoClears(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "h", AppDir: t.TempDir()})
+	m.setSnapshotStatus("Снапшот сохранён", 20*time.Millisecond)
+	m.mu.RLock()
+	if m.snapshotStatus == "" {
+		m.mu.RUnlock()
+		t.Fatal("snapshot status was not set")
+	}
+	m.mu.RUnlock()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		m.mu.RLock()
+		status := m.snapshotStatus
+		m.mu.RUnlock()
+		if status == "" {
+			return
+		}
+	}
+	t.Fatal("snapshot status did not disappear")
+}
+
 func TestBuildToolCommandQuotesUserInput(t *testing.T) {
 	command, err := buildToolCommand(ToolRequest{
 		Tool:        "grep",
@@ -237,6 +278,7 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 		GeneratedAt:    "2026-12-25T12:00:00Z",
 		Host:           "prod.example.com",
 		Title:          "prod",
+		Range:          "Выбранный диапазон на графиках: 5 мин",
 		SampleCount:    len(history),
 		BufferLimit:    SampleBufferLimit,
 		LogBufferLimit: LogBufferLimit,
@@ -246,7 +288,13 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 		PerCore:        []CoreSample{{Name: "cpu0", CPU: 55, IOWait: 2}},
 		Disks:          []DiskSample{{Mount: "/", UsedBytes: 40, TotalBytes: 100, Percent: 40}},
 		Interfaces:     current.Interfaces,
-		ServiceLogs:    []string{"line one", "line <two>"},
+		Processes: []SystemProcess{
+			{PID: 1, PPID: 0, User: "root", CPU: 0.5, Memory: 0.1, RSSKB: 12000, State: "Ss", Elapsed: "10:00", Command: "/sbin/init"},
+		},
+		PerCoreProcesses: []CoreProcessGroup{
+			{Core: 0, Name: "cpu0", Processes: []CoreProcess{{PID: 1, CPU: 0.5, Memory: 0.1, Name: "/sbin/init"}}},
+		},
+		ServiceLogs: []string{"line one", "line <two>"},
 	}
 	files, err := WriteSnapshot(dir, "prod.example.com", snapshot)
 	if err != nil {
@@ -271,13 +319,13 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 	if !strings.Contains(string(html), "line &lt;two&gt;") {
 		t.Fatal("HTML snapshot must escape log content")
 	}
-	for _, needle := range []string{"Disk await", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5", "PSI pressure", "CPU system / softirq / steal", "Disk queue", "TCP retransmits / overflows", "Memory dirty / writeback", "очередь"} {
+	for _, needle := range []string{"Disk await", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5", "PSI pressure", "CPU system / softirq / steal", "Disk queue", "TCP retransmits / overflows", "Memory dirty / writeback", "очередь", "Процессы (все)", "Процессы по ядрам CPU", "/sbin/init", "Выбранный диапазон на графиках: 5 мин"} {
 		if !strings.Contains(string(html), needle) {
 			t.Fatalf("HTML snapshot is missing %q", needle)
 		}
 	}
 	text, _ := os.ReadFile(files.Text)
-	for _, needle := range []string{"CPU:", "Thresholds", "Disk await", "TCP connections: 42", "Disk iostat", "sda: await 12.5 ms", "Inode usage", "errors 2.0/s, drops 1.0/s", "Active users", "gatinam pts/0 since 2026-12-25 06:12 from 203.0.113.5", "Disk queue: max 3", "PSI (some avg10)", "CPU system/softirq/steal: 4.5% / 1.5% / 0.5%", "Memory detail:", "TCP retrans: 12.5/с (0.8%)", "Entropy: 256 бит, zombies 2, D-state 1"} {
+	for _, needle := range []string{"CPU:", "Thresholds", "Disk await", "TCP connections: 42", "Disk iostat", "sda: await 12.5 ms", "Inode usage", "errors 2.0/s, drops 1.0/s", "Active users", "gatinam pts/0 since 2026-12-25 06:12 from 203.0.113.5", "Disk queue: max 3", "PSI (some avg10)", "CPU system/softirq/steal: 4.5% / 1.5% / 0.5%", "Memory detail:", "TCP retrans: 12.5/с (0.8%)", "Entropy: 256 бит, zombies 2, D-state 1", "Range: Выбранный диапазон на графиках: 5 мин", "=== Processes (snapshot) ===", "=== Processes by CPU core (snapshot) ===", "cpu0: 1 process(es)", "/sbin/init"} {
 		if !strings.Contains(string(text), needle) {
 			t.Fatalf("text report is missing %q:\n%s", needle, text)
 		}

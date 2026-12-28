@@ -304,50 +304,112 @@ type CoreProcess struct {
 // collected in the background: the command output is parsed, limited and returned to the single
 // selected core view.
 func listCoreProcesses(ctx context.Context, client *xssh.Client, core int) ([]CoreProcess, error) {
-	output, err := runCommand(ctx, client, "LC_ALL=C ps -eo pid=,psr=,pcpu=,pmem=,args=", 4*1024*1024)
+	output, err := runCoreProcessesCommand(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	return parseCoreProcesses(output, core), nil
+}
+
+func listProcessesByCore(ctx context.Context, client *xssh.Client, cores int) ([]CoreProcessGroup, error) {
+	output, err := runCoreProcessesCommand(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	return parseCoreProcessGroups(output, cores), nil
+}
+
+func runCoreProcessesCommand(ctx context.Context, client *xssh.Client) (string, error) {
+	output, err := runCommand(ctx, client, "LC_ALL=C ps -eo pid=,psr=,pcpu=,pmem=,args=", 8*1024*1024)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return "", ctx.Err()
 		}
 		detail := strings.TrimSpace(output)
 		if detail == "" {
 			detail = err.Error()
 		}
-		return nil, fmt.Errorf("ps failed: %s", detail)
+		return "", fmt.Errorf("ps failed: %s", detail)
 	}
-	return parseCoreProcesses(output, core), nil
+	return output, nil
 }
 
 func parseCoreProcesses(output string, core int) []CoreProcess {
-	processes := make([]CoreProcess, 0, 32)
+	grouped := parseCoreProcessOutput(output)
+	processes := grouped[core]
+	sortCoreProcesses(processes)
+	if len(processes) > 200 {
+		processes = processes[:200]
+	}
+	if processes == nil {
+		return []CoreProcess{}
+	}
+	return processes
+}
+
+func parseCoreProcessGroups(output string, cores int) []CoreProcessGroup {
+	grouped := parseCoreProcessOutput(output)
+	if cores > 0 {
+		for core := 0; core < cores; core++ {
+			if _, exists := grouped[core]; !exists {
+				grouped[core] = []CoreProcess{}
+			}
+		}
+	}
+	coreNumbers := make([]int, 0, len(grouped))
+	for core := range grouped {
+		coreNumbers = append(coreNumbers, core)
+	}
+	sort.Ints(coreNumbers)
+	groups := make([]CoreProcessGroup, 0, len(coreNumbers))
+	for _, core := range coreNumbers {
+		processes := grouped[core]
+		sortCoreProcesses(processes)
+		if len(processes) > 200 {
+			processes = processes[:200]
+		}
+		if processes == nil {
+			processes = []CoreProcess{}
+		}
+		groups = append(groups, CoreProcessGroup{
+			Core:      core,
+			Name:      fmt.Sprintf("cpu%d", core),
+			Processes: processes,
+		})
+	}
+	return groups
+}
+
+func parseCoreProcessOutput(output string) map[int][]CoreProcess {
+	grouped := make(map[int][]CoreProcess)
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) < 5 {
 			continue
 		}
 		psr, err := strconv.Atoi(fields[1])
-		if err != nil || psr != core {
+		if err != nil {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil {
 			continue
 		}
-		processes = append(processes, CoreProcess{
+		grouped[psr] = append(grouped[psr], CoreProcess{
 			PID:    pid,
 			CPU:    parseFloat(fields[2]),
 			Memory: parseFloat(fields[3]),
 			Name:   strings.Join(fields[4:], " "),
 		})
-		if len(processes) >= 200 {
-			break
-		}
 	}
+	return grouped
+}
+
+func sortCoreProcesses(processes []CoreProcess) {
 	sort.SliceStable(processes, func(i, j int) bool {
 		if processes[i].CPU == processes[j].CPU {
 			return processes[i].PID < processes[j].PID
 		}
 		return processes[i].CPU > processes[j].CPU
 	})
-	return processes
 }

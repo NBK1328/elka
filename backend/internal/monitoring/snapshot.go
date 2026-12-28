@@ -11,21 +11,30 @@ import (
 	"time"
 )
 
+type CoreProcessGroup struct {
+	Core      int           `json:"core"`
+	Name      string        `json:"name,omitempty"`
+	Processes []CoreProcess `json:"processes"`
+}
+
 type Snapshot struct {
-	GeneratedAt    string            `json:"generatedAt"`
-	Host           string            `json:"host"`
-	Title          string            `json:"title"`
-	SampleCount    int               `json:"sampleCount"`
-	BufferLimit    int               `json:"bufferLimit"`
-	LogBufferLimit int               `json:"logBufferLimit"`
-	Thresholds     Thresholds        `json:"thresholds"`
-	Current        *Sample           `json:"current,omitempty"`
-	History        []Sample          `json:"history,omitempty"`
-	PerCore        []CoreSample      `json:"perCore,omitempty"`
-	Disks          []DiskSample      `json:"disks,omitempty"`
-	Interfaces     []InterfaceSample `json:"interfaces,omitempty"`
-	ServiceLogs    []string          `json:"serviceLogs,omitempty"`
-	ToolOutput     []string          `json:"toolOutput,omitempty"`
+	GeneratedAt      string             `json:"generatedAt"`
+	Host             string             `json:"host"`
+	Title            string             `json:"title"`
+	Range            string             `json:"range,omitempty"`
+	SampleCount      int                `json:"sampleCount"`
+	BufferLimit      int                `json:"bufferLimit"`
+	LogBufferLimit   int                `json:"logBufferLimit"`
+	Thresholds       Thresholds         `json:"thresholds"`
+	Current          *Sample            `json:"current,omitempty"`
+	History          []Sample           `json:"history,omitempty"`
+	PerCore          []CoreSample       `json:"perCore,omitempty"`
+	Disks            []DiskSample       `json:"disks,omitempty"`
+	Interfaces       []InterfaceSample  `json:"interfaces,omitempty"`
+	Processes        []SystemProcess    `json:"processes,omitempty"`
+	PerCoreProcesses []CoreProcessGroup `json:"perCoreProcesses,omitempty"`
+	ServiceLogs      []string           `json:"serviceLogs,omitempty"`
+	ToolOutput       []string           `json:"toolOutput,omitempty"`
 }
 
 type SnapshotFiles struct {
@@ -169,6 +178,9 @@ func renderTextSnapshot(snapshot Snapshot) string {
 	fmt.Fprintf(&b, "Host: %s\n", snapshot.Host)
 	fmt.Fprintf(&b, "Title: %s\n", snapshot.Title)
 	fmt.Fprintf(&b, "Generated: %s\n", snapshot.GeneratedAt)
+	if snapshot.Range != "" {
+		fmt.Fprintf(&b, "Range: %s\n", snapshot.Range)
+	}
 	fmt.Fprintf(&b, "Samples kept: %d / %d\n", snapshot.SampleCount, snapshot.BufferLimit)
 	fmt.Fprintf(&b, "Log buffer limit: %d lines\n", snapshot.LogBufferLimit)
 	fmt.Fprintf(&b, "\n=== Thresholds ===\n")
@@ -314,6 +326,29 @@ func renderTextSnapshot(snapshot Snapshot) string {
 			fmt.Fprintf(&b, "%s: rx %s, tx %s, errors %.1f/s, drops %.1f/s\n", iface.Name, formatRate(iface.Rx), formatRate(iface.Tx), iface.Errors, iface.Drops)
 		}
 	}
+	if len(snapshot.Processes) > 0 {
+		b.WriteString("\n=== Processes (snapshot) ===\n")
+		b.WriteString("PID\tPPID\tUSER\tCPU%\tMEM%\tRSS KB\tSTATE\tELAPSED\tCOMMAND\n")
+		for _, process := range snapshot.Processes {
+			fmt.Fprintf(&b, "%d\t%d\t%s\t%.1f\t%.1f\t%d\t%s\t%s\t%s\n",
+				process.PID, process.PPID, process.User, process.CPU, process.Memory, process.RSSKB,
+				process.State, process.Elapsed, process.Command)
+		}
+	}
+	if len(snapshot.PerCoreProcesses) > 0 {
+		b.WriteString("\n=== Processes by CPU core (snapshot) ===\n")
+		for _, group := range snapshot.PerCoreProcesses {
+			name := group.Name
+			if name == "" {
+				name = fmt.Sprintf("cpu%d", group.Core)
+			}
+			fmt.Fprintf(&b, "%s: %d process(es)\n", name, len(group.Processes))
+			for _, process := range group.Processes {
+				fmt.Fprintf(&b, "  PID %d\tcpu %.1f%%\tmem %.1f%%\t%s\n",
+					process.PID, process.CPU, process.Memory, process.Name)
+			}
+		}
+	}
 	if len(snapshot.ServiceLogs) > 0 {
 		b.WriteString("\n=== Service logs (tail) ===\n")
 		b.WriteString(strings.Join(snapshot.ServiceLogs, "\n"))
@@ -360,7 +395,11 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 .warn{background:#78350f;color:#fde68a}.crit{background:#7f1d1d;color:#fecaca}.ok{background:#14532d;color:#bbf7d0}
 </style></head><body>`)
 	fmt.Fprintf(&b, "<h1>Elka Monitoring — %s</h1>", html.EscapeString(snapshot.Host))
-	fmt.Fprintf(&b, "<div class=\"meta\">Снимок: %s · выборок: %d / %d · буфер логов: %d строк</div>", html.EscapeString(snapshot.GeneratedAt), snapshot.SampleCount, snapshot.BufferLimit, snapshot.LogBufferLimit)
+	rangeMeta := ""
+	if snapshot.Range != "" {
+		rangeMeta = " · диапазон: " + html.EscapeString(snapshot.Range)
+	}
+	fmt.Fprintf(&b, "<div class=\"meta\">Снимок: %s%s · выборок: %d / %d · буфер логов: %d строк</div>", html.EscapeString(snapshot.GeneratedAt), rangeMeta, snapshot.SampleCount, snapshot.BufferLimit, snapshot.LogBufferLimit)
 
 	thresholds := snapshot.Thresholds
 	specs := chartSpecs(thresholds)
@@ -461,6 +500,34 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 			}
 			b.WriteString("</table>")
 		}
+	}
+	if len(snapshot.Processes) > 0 {
+		b.WriteString("<h2>Процессы (все)</h2><table><tr><th>PID</th><th>PPID</th><th>Пользователь</th><th>CPU %</th><th>MEM %</th><th>RSS</th><th>Состояние</th><th>Время</th><th>Команда</th></tr>")
+		for _, process := range snapshot.Processes {
+			fmt.Fprintf(&b, "<tr><td>%d</td><td>%d</td><td>%s</td><td>%.1f</td><td>%.1f</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
+				process.PID, process.PPID, html.EscapeString(process.User), process.CPU, process.Memory,
+				html.EscapeString(formatBytes(float64(process.RSSKB)*1024)), html.EscapeString(process.State),
+				html.EscapeString(process.Elapsed), html.EscapeString(process.Command))
+		}
+		b.WriteString("</table>")
+	}
+	if len(snapshot.PerCoreProcesses) > 0 {
+		b.WriteString("<h2>Процессы по ядрам CPU</h2><table><tr><th>Ядро</th><th>PID</th><th>CPU %</th><th>MEM %</th><th>Команда</th></tr>")
+		for _, group := range snapshot.PerCoreProcesses {
+			name := group.Name
+			if name == "" {
+				name = fmt.Sprintf("cpu%d", group.Core)
+			}
+			if len(group.Processes) == 0 {
+				fmt.Fprintf(&b, "<tr><td>%s</td><td>—</td><td>—</td><td>—</td><td>нет процессов</td></tr>", html.EscapeString(name))
+				continue
+			}
+			for _, process := range group.Processes {
+				fmt.Fprintf(&b, "<tr><td>%s</td><td>%d</td><td>%.1f</td><td>%.1f</td><td>%s</td></tr>",
+					html.EscapeString(name), process.PID, process.CPU, process.Memory, html.EscapeString(process.Name))
+			}
+		}
+		b.WriteString("</table>")
 	}
 	if len(snapshot.ServiceLogs) > 0 {
 		b.WriteString("<h2>Логи сервисов (хвост)</h2><pre>")
