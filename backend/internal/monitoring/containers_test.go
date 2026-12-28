@@ -155,6 +155,16 @@ func TestContainerHistoryComputesRatesAndPrunesRemoved(t *testing.T) {
 	if len(m.containerHistory) != 0 || len(m.containerPrevCounters) != 0 {
 		t.Fatal("history for removed containers must be pruned")
 	}
+	for index := 0; index < containerHistoryLimit+5; index++ {
+		containers = []Container{{ID: "abc", Name: "web", HasStats: true, CPU: float64(index), MemPercent: 10}}
+		m.applyContainerStatsLocked(containers, now.Add(time.Duration(9+index*3)*time.Second))
+	}
+	if len(m.containerHistory["abc"]) != containerHistoryLimit {
+		t.Fatalf("container history must stay capped at %d, got %d", containerHistoryLimit, len(m.containerHistory["abc"]))
+	}
+	if last := m.containerHistory["abc"][containerHistoryLimit-1]; last.CPU != float64(containerHistoryLimit+4) {
+		t.Fatalf("container history tail is wrong: %+v", last)
+	}
 }
 
 func TestContainerLogsCommandValidatesID(t *testing.T) {

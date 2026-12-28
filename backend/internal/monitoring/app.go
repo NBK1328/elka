@@ -60,10 +60,19 @@ func (b *logBuffer) Append(line string) {
 		b.limit = LogBufferLimit
 	}
 	b.lines = append(b.lines, normalizeLogLine(line))
-	if len(b.lines) > b.limit*2 {
-		trimmed := make([]string, b.limit)
-		copy(trimmed, b.lines[len(b.lines)-b.limit:])
-		b.lines = trimmed
+	// Keep a small slack instead of letting the buffer grow to twice the limit. Trimming in place
+	// reuses the backing array and keeps log memory bounded even while a stream writes quickly.
+	slack := b.limit / 8
+	if slack < 1 {
+		slack = 1
+	}
+	if len(b.lines) > b.limit+slack {
+		copy(b.lines, b.lines[len(b.lines)-b.limit:])
+		b.lines = b.lines[:b.limit]
+		backing := b.lines[:cap(b.lines)]
+		for index := b.limit; index < len(backing); index++ {
+			backing[index] = ""
+		}
 	}
 	b.version++
 }
@@ -351,6 +360,11 @@ func Run(cfg WindowConfig) error {
 }
 
 func runWithParent(cfg WindowConfig, parentClosed <-chan struct{}) error {
+	// A monitoring helper is a short-lived single-window process. Keep Go's heap headroom tight
+	// (the history buffer and chart redraws are the only significant live allocations) and cap
+	// the heap so transient snapshot/UI allocations are collected and returned earlier.
+	debug.SetGCPercent(60)
+	debug.SetMemoryLimit(128 << 20)
 	ctx, cancel := context.WithCancel(context.Background())
 	m := newMonitorApp(ctx, cancel, cfg)
 	// Gio requires app.Main to own the main goroutine while the window event loop runs in
@@ -682,12 +696,10 @@ func (m *monitorApp) startCollector() {
 			m.mu.Lock()
 			m.current = sample
 			m.hasCurrent = true
-			m.history = append(m.history, sample)
-			if len(m.history) > SampleBufferLimit {
-				trimmed := make([]Sample, SampleBufferLimit)
-				copy(trimmed, m.history[len(m.history)-SampleBufferLimit:])
-				m.history = trimmed
-			}
+			// Only the latest sample needs per-core/interface/disk/user details for the UI and
+			// snapshots. Historical points feed scalar charts, so dropping those slices from the
+			// history avoids retaining thousands of copies of them for two hours.
+			m.history = appendHistorySample(m.history, compactHistorySample(sample))
 			m.connected = true
 			m.status = "Подключено"
 			m.lastError = ""
@@ -1018,6 +1030,9 @@ func (m *monitorApp) takeSnapshot() {
 			return
 		}
 		files, err := WriteSnapshot(directory, m.cfg.Host, snapshot)
+		// Snapshot encoding used a temporary copy of the history and rendered reports. Return
+		// those pages to the OS right after the save instead of leaving the helper's RSS elevated.
+		debug.FreeOSMemory()
 		m.mu.Lock()
 		if err != nil {
 			m.snapshotStatus = "Ошибка снапшота: " + err.Error()
@@ -1027,6 +1042,29 @@ func (m *monitorApp) takeSnapshot() {
 		m.mu.Unlock()
 		m.invalidate()
 	}()
+}
+
+// compactHistorySample strips the variable-length detail slices that only the latest sample
+// needs. Scalar chart series remain untouched.
+func compactHistorySample(sample Sample) Sample {
+	sample.PerCore = nil
+	sample.Interfaces = nil
+	sample.Disks = nil
+	sample.Inodes = nil
+	sample.DiskIO = nil
+	sample.Users = nil
+	return sample
+}
+
+// appendHistorySample keeps a bounded chronological history without allocating a new backing
+// array on every sample once the buffer is full.
+func appendHistorySample(history []Sample, sample Sample) []Sample {
+	if len(history) < SampleBufferLimit {
+		return append(history, sample)
+	}
+	copy(history, history[1:])
+	history[len(history)-1] = sample
+	return history
 }
 
 func (m *monitorApp) syncThresholdEditors() {

@@ -5,6 +5,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -473,6 +474,48 @@ func TestServiceLogEditorWrapsSelectsAndKeepsFullText(t *testing.T) {
 	m.selectAllServiceLog()
 	if m.serviceLogEditor.SelectionLen() != m.serviceLogEditor.Len() {
 		t.Fatalf("select all must select the whole log: selection=%d len=%d", m.serviceLogEditor.SelectionLen(), m.serviceLogEditor.Len())
+	}
+}
+
+func TestHistoryCompactionAndLogBufferStayBounded(t *testing.T) {
+	sample := compactHistorySample(Sample{
+		CPU:        12.5,
+		PerCore:    []CoreSample{{Name: "cpu0", CPU: 50}},
+		Interfaces: []InterfaceSample{{Name: "eth0"}},
+		Disks:      []DiskSample{{Mount: "/"}},
+		Inodes:     []InodeSample{{Mount: "/"}},
+		DiskIO:     []DiskIOMetric{{Device: "sda"}},
+		Users:      []LoggedUser{{Name: "root"}},
+	})
+	if sample.CPU != 12.5 || sample.PerCore != nil || sample.Interfaces != nil || sample.Disks != nil || sample.Inodes != nil || sample.DiskIO != nil || sample.Users != nil {
+		t.Fatalf("history sample must keep scalars and drop nested details: %+v", sample)
+	}
+	history := make([]Sample, 0, SampleBufferLimit)
+	for index := 0; index < SampleBufferLimit+5; index++ {
+		history = appendHistorySample(history, Sample{Timestamp: int64(index), CPU: float64(index)})
+	}
+	if len(history) != SampleBufferLimit {
+		t.Fatalf("history length = %d, want %d", len(history), SampleBufferLimit)
+	}
+	if history[0].Timestamp != 5 || history[len(history)-1].Timestamp != SampleBufferLimit+4 {
+		t.Fatalf("history ring window is wrong: first=%d last=%d", history[0].Timestamp, history[len(history)-1].Timestamp)
+	}
+	firstBacking := &history[0]
+	history = appendHistorySample(history, Sample{Timestamp: 99999})
+	if &history[0] != firstBacking {
+		t.Fatal("full history must be shifted in place instead of allocating a new backing array")
+	}
+
+	buffer := logBuffer{limit: 100}
+	for index := 0; index < 500; index++ {
+		buffer.Append(strconv.Itoa(index))
+	}
+	if len(buffer.lines) > buffer.limit+buffer.limit/8 {
+		t.Fatalf("log buffer grew beyond bounded slack: %d lines", len(buffer.lines))
+	}
+	visible := buffer.Visible()
+	if len(visible) != 100 || visible[0] != "400" || visible[99] != "499" {
+		t.Fatalf("unexpected visible log tail: first=%q last=%q len=%d", visible[0], visible[len(visible)-1], len(visible))
 	}
 }
 

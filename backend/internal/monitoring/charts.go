@@ -23,23 +23,22 @@ import (
 
 func chartSpecs(c Thresholds) []chartSpec {
 	return []chartSpec{
-		{Title: "CPU", Unit: "%", Color: "#38bdf8", Warn: c.CPUWarn, Crit: c.CPUCrit, Max: 100, Series: func(s Sample) []float64 { return []float64{s.CPU} }},
-		{Title: "Memory / Swap", Unit: "%", Color: "#34d399", Warn: c.RAMWarn, Crit: c.RAMCrit, Max: 100, Series: func(s Sample) []float64 { return []float64{s.Memory, s.Swap} }},
-		{Title: "Load average", Unit: "", Color: "#a78bfa", Warn: c.LoadPerCoreWarn, Crit: c.LoadPerCoreCrit, Series: func(s Sample) []float64 { return []float64{s.Load1, s.Load5, s.Load15} }},
-		{Title: "IOWait", Unit: "%", Color: "#fb923c", Warn: c.IOWaitWarn, Crit: c.IOWaitCrit, Max: 100, Series: func(s Sample) []float64 { return []float64{s.IOWait} }},
-		{Title: "Network", Unit: "B/s", Color: "#60a5fa", Series: func(s Sample) []float64 { return []float64{s.NetworkIn, s.NetworkOut} }},
-		{Title: "Disk await", Unit: "ms", Color: "#fbbf24", Warn: c.DiskAwaitWarn, Crit: c.DiskAwaitCrit, Series: func(s Sample) []float64 { return []float64{s.DiskAwaitMax, s.DiskAwaitAvg} }},
-		{Title: "Disk throughput", Unit: "B/s", Color: "#34d399", Series: func(s Sample) []float64 { return []float64{s.DiskReadBps, s.DiskWriteBps} }},
-		{Title: "Disk IOPS", Unit: "ops/s", Color: "#f472b6", Series: func(s Sample) []float64 { return []float64{s.DiskReadIOPS, s.DiskWriteIOPS} }},
-		{Title: "Network errors / drops", Unit: "/s", Color: "#f87171", Series: func(s Sample) []float64 { return []float64{s.NetworkErrors, s.NetworkDrops} }},
-		{Title: "PSI pressure", Unit: "%", Color: "#fb7185", Max: 100, Series: func(s Sample) []float64 { return []float64{s.PSICPU, s.PSIMemory, s.PSIIO} }},
-		{Title: "CPU system / softirq / steal", Unit: "%", Color: "#818cf8", Max: 100, Series: func(s Sample) []float64 { return []float64{s.CPUSystem, s.CPUSoftIRQ, s.CPUSteal} }},
-		{Title: "Disk queue", Unit: "IO", Color: "#2dd4bf", Series: func(s Sample) []float64 { return []float64{s.DiskQueueMax, s.DiskQueueTotal} }},
-		{Title: "TCP retransmits / overflows", Unit: "/s", Color: "#f97316", Series: func(s Sample) []float64 { return []float64{s.TCPRetransPerSec, s.TCPListenOverflowsPerSec} }},
-		{Title: "Memory dirty / writeback", Unit: "B", Color: "#e879f9", Series: func(s Sample) []float64 { return []float64{s.MemDirtyBytes, s.MemWritebackBytes} }},
+		{Title: "CPU", Unit: "%", Color: "#38bdf8", Warn: c.CPUWarn, Crit: c.CPUCrit, Max: 100, SeriesCount: 1, Series: func(s Sample) [4]float64 { return [4]float64{s.CPU} }},
+		{Title: "Memory / Swap", Unit: "%", Color: "#34d399", Warn: c.RAMWarn, Crit: c.RAMCrit, Max: 100, SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.Memory, s.Swap} }},
+		{Title: "Load average", Unit: "", Color: "#a78bfa", Warn: c.LoadPerCoreWarn, Crit: c.LoadPerCoreCrit, SeriesCount: 3, Series: func(s Sample) [4]float64 { return [4]float64{s.Load1, s.Load5, s.Load15} }},
+		{Title: "IOWait", Unit: "%", Color: "#fb923c", Warn: c.IOWaitWarn, Crit: c.IOWaitCrit, Max: 100, SeriesCount: 1, Series: func(s Sample) [4]float64 { return [4]float64{s.IOWait} }},
+		{Title: "Network", Unit: "B/s", Color: "#60a5fa", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.NetworkIn, s.NetworkOut} }},
+		{Title: "Disk await", Unit: "ms", Color: "#fbbf24", Warn: c.DiskAwaitWarn, Crit: c.DiskAwaitCrit, SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.DiskAwaitMax, s.DiskAwaitAvg} }},
+		{Title: "Disk throughput", Unit: "B/s", Color: "#34d399", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.DiskReadBps, s.DiskWriteBps} }},
+		{Title: "Disk IOPS", Unit: "ops/s", Color: "#f472b6", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.DiskReadIOPS, s.DiskWriteIOPS} }},
+		{Title: "Network errors / drops", Unit: "/s", Color: "#f87171", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.NetworkErrors, s.NetworkDrops} }},
+		{Title: "PSI pressure", Unit: "%", Color: "#fb7185", Max: 100, SeriesCount: 3, Series: func(s Sample) [4]float64 { return [4]float64{s.PSICPU, s.PSIMemory, s.PSIIO} }},
+		{Title: "CPU system / softirq / steal", Unit: "%", Color: "#818cf8", Max: 100, SeriesCount: 3, Series: func(s Sample) [4]float64 { return [4]float64{s.CPUSystem, s.CPUSoftIRQ, s.CPUSteal} }},
+		{Title: "Disk queue", Unit: "IO", Color: "#2dd4bf", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.DiskQueueMax, s.DiskQueueTotal} }},
+		{Title: "TCP retransmits / overflows", Unit: "/s", Color: "#f97316", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.TCPRetransPerSec, s.TCPListenOverflowsPerSec} }},
+		{Title: "Memory dirty / writeback", Unit: "B", Color: "#e879f9", SeriesCount: 2, Series: func(s Sample) [4]float64 { return [4]float64{s.MemDirtyBytes, s.MemWritebackBytes} }},
 	}
 }
-
 func chartValueText(spec chartSpec, sample Sample) string {
 	switch spec.Title {
 	case "CPU":
@@ -719,6 +718,10 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 		maxPoints = 500
 	}
 	segments := make([][]chartPlotPoint, 0, 1)
+	initialCap := len(history)
+	if initialCap > 2*maxPoints+1 {
+		initialCap = 2*maxPoints + 1
+	}
 	var current []chartPlotPoint
 	closeSegment := func() {
 		if len(current) > 0 {
@@ -731,13 +734,16 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 	}
 
 	if len(history) <= maxPoints || window.endMs <= window.startMs {
+		if initialCap > 0 {
+			current = make([]chartPlotPoint, 0, initialCap)
+		}
 		for _, sample := range history {
-			values := spec.Series(sample)
-			if series >= len(values) || values[series] < 0 {
+			value := spec.Series(sample)[series]
+			if value < 0 {
 				closeSegment()
 				continue
 			}
-			appendPoint(sample.Timestamp, values[series])
+			appendPoint(sample.Timestamp, value)
 		}
 		closeSegment()
 		return segments
@@ -767,9 +773,12 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 
 	var lastValid chartPlotPoint
 	hasLastValid := false
+	if initialCap > 0 {
+		current = make([]chartPlotPoint, 0, initialCap)
+	}
 	for _, sample := range history {
-		values := spec.Series(sample)
-		if series >= len(values) || values[series] < 0 {
+		value := spec.Series(sample)[series]
+		if value < 0 {
 			flush()
 			hasBucket = false
 			currentBucket = 0
@@ -777,7 +786,7 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 			hasLastValid = false
 			continue
 		}
-		point := chartPlotPoint{timestamp: sample.Timestamp, value: values[series]}
+		point := chartPlotPoint{timestamp: sample.Timestamp, value: value}
 		lastValid = point
 		hasLastValid = true
 		bucket := sample.Timestamp / bucketMs
@@ -854,9 +863,10 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	maxValue := spec.Max
 	if maxValue <= 0 {
 		for _, sample := range history {
-			for _, value := range spec.Series(sample) {
-				if value > maxValue {
-					maxValue = value
+			values := spec.Series(sample)
+			for index := 0; index < spec.SeriesCount; index++ {
+				if values[index] > maxValue {
+					maxValue = values[index]
 				}
 			}
 		}
@@ -1004,7 +1014,7 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	}
 
 	colors := seriesColors(spec)
-	seriesCount := len(spec.Series(history[len(history)-1]))
+	seriesCount := spec.SeriesCount
 	for series := 0; series < seriesCount; series++ {
 		pathSpec, lastX, lastY, hasPoints := buildChartSeriesPath(gtx, spec, series, history, window, xAtTime, yAt)
 		if hasPoints {

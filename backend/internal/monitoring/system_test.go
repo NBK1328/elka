@@ -175,7 +175,7 @@ func TestDecimateChartSeriesIsStableWhenWindowSlides(t *testing.T) {
 	for i := 0; i < count; i++ {
 		history = append(history, Sample{Timestamp: start + int64(i)*700, CPU: float64((i*37)%100) + float64(i%7)/10})
 	}
-	spec := chartSpec{Title: "CPU", Series: func(s Sample) []float64 { return []float64{s.CPU} }}
+	spec := chartSpec{Title: "CPU", SeriesCount: 1, Series: func(s Sample) [4]float64 { return [4]float64{s.CPU} }}
 	maxPoints := 500
 	spanMs := int64(10 * 60 * 1000)
 	end1 := history[900].Timestamp

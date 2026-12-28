@@ -56,12 +56,19 @@ func WriteSnapshot(directory, host string, snapshot Snapshot) (SnapshotFiles, er
 		Text: filepath.Join(dir, base+".txt"),
 		HTML: filepath.Join(dir, base+".html"),
 	}
-	jsonData, err := json.MarshalIndent(snapshot, "", "  ")
+	jsonFile, err := os.OpenFile(files.JSON, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return SnapshotFiles{}, err
 	}
-	if err := os.WriteFile(files.JSON, jsonData, 0600); err != nil {
-		return SnapshotFiles{}, err
+	encoder := json.NewEncoder(jsonFile)
+	encoder.SetIndent("", "  ")
+	encodeErr := encoder.Encode(snapshot)
+	closeErr := jsonFile.Close()
+	if encodeErr != nil {
+		return SnapshotFiles{}, encodeErr
+	}
+	if closeErr != nil {
+		return SnapshotFiles{}, closeErr
 	}
 	if err := os.WriteFile(files.Text, []byte(renderTextSnapshot(snapshot)), 0600); err != nil {
 		return SnapshotFiles{}, err
@@ -321,13 +328,14 @@ func renderTextSnapshot(snapshot Snapshot) string {
 }
 
 type chartSpec struct {
-	Title  string
-	Unit   string
-	Color  string
-	Series func(Sample) []float64
-	Warn   float64
-	Crit   float64
-	Max    float64
+	Title       string
+	Unit        string
+	Color       string
+	SeriesCount int
+	Series      func(Sample) [4]float64
+	Warn        float64
+	Crit        float64
+	Max         float64
 }
 
 func renderHTMLSnapshot(snapshot Snapshot) string {
@@ -489,9 +497,10 @@ func renderSVGChart(spec chartSpec, history []Sample, loadPerCore bool, current 
 	maxValue := spec.Max
 	if maxValue <= 0 {
 		for _, sample := range history {
-			for _, v := range spec.Series(sample) {
-				if v > maxValue {
-					maxValue = v
+			values := spec.Series(sample)
+			for index := 0; index < spec.SeriesCount; index++ {
+				if values[index] > maxValue {
+					maxValue = values[index]
 				}
 			}
 		}
@@ -576,21 +585,18 @@ func renderSVGChart(spec chartSpec, history []Sample, loadPerCore bool, current 
 		}
 	}
 	colors := []string{spec.Color, "#22d3ee", "#facc15", "#f472b6"}
-	seriesCount := 0
-	if len(filtered) > 0 {
-		seriesCount = len(spec.Series(filtered[0]))
-	}
+	seriesCount := spec.SeriesCount
 	for series := 0; series < seriesCount; series++ {
 		color := colors[series%len(colors)]
 		var path strings.Builder
 		started := false
 		for index, sample := range filtered {
-			values := spec.Series(sample)
-			if series >= len(values) || values[series] < 0 {
+			value := spec.Series(sample)[series]
+			if value < 0 {
 				continue
 			}
 			x := xAt(index, len(filtered))
-			y := yAt(values[series])
+			y := yAt(value)
 			if !started {
 				fmt.Fprintf(&path, "M%.1f %.1f", x, y)
 				started = true

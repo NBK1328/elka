@@ -22,7 +22,9 @@ import (
 	"gioui.org/widget/material"
 )
 
-const containerHistoryLimit = 2400
+// containerHistoryLimit is 30 minutes at the 3-second poll interval. The history is kept for
+// every running container, so a compact window bounds memory on hosts with many containers.
+const containerHistoryLimit = 600
 
 var containerTailOptions = []int{100, 300, 1000, 5000, 10000}
 
@@ -204,9 +206,12 @@ func (m *monitorApp) applyContainerStatsLocked(containers []Container, now time.
 			BlockReadPerSec:  container.BlockReadPerSec,
 			BlockWritePerSec: container.BlockWritePerSec,
 		}
-		history := append(m.containerHistory[container.ID], sample)
-		if len(history) > containerHistoryLimit {
-			history = history[len(history)-containerHistoryLimit:]
+		history := m.containerHistory[container.ID]
+		if len(history) < containerHistoryLimit {
+			history = append(history, sample)
+		} else {
+			copy(history, history[1:])
+			history[len(history)-1] = sample
 		}
 		m.containerHistory[container.ID] = history
 	}
