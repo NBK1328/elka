@@ -32,13 +32,41 @@
 
 ## Highlights
 
-| Encrypted vault | Terminals that fit | Files and forwarding |
+| Monitoring and metrics | Encrypted vault | Terminals that fit |
 | --- | --- | --- |
-| Hosts, keys and credentials in SQLite, sealed with AES-256-GCM and an Argon2id-derived key. | Up to eight resizable panes, tab groups, drag-and-drop layout and per-server metrics. | Built-in SFTP browser plus local and remote port forwarding from the terminal tab. |
+| A dedicated native monitoring window with deep server metrics, live and historical charts, per-disk latency, synchronized cursor, drag-to-zoom ranges, pause/resume and snapshots. | Hosts, keys and credentials in SQLite, sealed with AES-256-GCM and an Argon2id-derived key. | Up to eight resizable panes, tab groups and drag-and-drop layout. |
 
-| Make it yours | Import and update | Built to stay out of the way |
+| Backup and sync | Files and forwarding | Make it yours |
 | --- | --- | --- |
-| Dark and light palettes, blue and green accents, custom accent colour, 25 UI fonts, terminal font and cursor. | Tabby host import/export and in-app updates checked against GitHub releases. | Go and React with a native Wails window. No browser runtime bundled into the app. |
+| Back up hosts, groups, keys and credentials over SSH/SFTP to `~/.elka-backups`, optionally encrypted. Restore on any PC with hash comparison, safety backups and 10-copy rotation. | Built-in SFTP browser plus local and remote port forwarding from the terminal tab. | Dark and light palettes, blue and green accents, custom accent colour, 25 UI fonts, terminal font and cursor. |
+
+## Monitoring and metrics
+
+Every SSH session can open a dedicated native monitoring window. It collects metrics directly from `/proc` and standard system utilities over a separate SSH connection, so monitoring stays independent from the terminal. The window covers **Overview, Details, Services and logs, Tools, Thresholds, Containers and System** — all in one place.
+
+**What is measured**
+
+- CPU usage: total and per core, IOWait, system, softirq and steal time.
+- Load average (1/5/15 min), running/total processes, uptime.
+- RAM and swap, cached/buffers/slab/page tables, dirty and writeback memory.
+- Filesystem usage and inode usage per mount point.
+- Disk I/O per device: `await`, `r_await`, `w_await`, `%util`, queue depth, read/write IOPS and throughput.
+- Network interfaces: receive/transmit rates, errors and drops; TCP connections, established sessions, retransmits, listen overflows and drops.
+- PSI pressure (CPU, memory, I/O), entropy, zombie and D-state processes.
+- Active users, listening ports, systemd timers, cron jobs and system processes.
+- Docker/Podman containers, Compose projects, Swarm services, nodes and stacks.
+- Service logs and built-in diagnostics: `tcpdump`, `tail` and `grep`.
+
+**Charts and navigation**
+
+- Overview dashboard with historical charts for CPU, memory/swap, load average, IOWait, network, disk await, disk throughput, disk IOPS, disk queue, PSI, CPU system/softirq/steal, TCP retransmits/overflows and memory dirty/writeback.
+- A separate history chart for every disk device with `await`, `r_await` and `w_await`, plus a table with all disks and their latency, utilization, queue, IOPS and throughput.
+- Range presets 1/5/10/15/30 minutes and 1/2/4 hours, plus custom range up to 1440 minutes. Sampling interval 1/2/5/10/30/60 seconds, plus custom interval up to 3600 seconds.
+- Synchronized cursor: hover over any chart to see the same moment on every other chart.
+- Drag-to-zoom: select a time range directly on a chart to open it, with a reset back to the live window.
+- Configurable warning and critical thresholds per metric, with threshold lines on charts.
+- Pause and resume metrics collection while keeping the SSH connection open. During pause the chart window is frozen and history remains visible; after resuming, charts show a gap instead of connecting unrelated periods.
+- Snapshots in JSON, text and HTML: save the full buffer or the selected chart range, optionally include general processes, per-core processes and active server users. HTML snapshots contain all overview charts, including per-disk charts.
 
 ## What it does
 
@@ -47,12 +75,14 @@
 - **Quick connect.** Open a terminal to any address without saving a host, optionally through a saved jump host.
 - **Terminal.** xterm.js, up to eight panes with adjustable sizes, tab groups, and layouts restored when you switch sections.
 - **Files.** An SFTP browser built into the terminal tab.
+- **Host backups and sync.** Create timestamped backups on any SSH server in `~/.elka-backups`, with or without passwords and private keys. Backups can be encrypted with a separate password even without secrets. Restore on another PC with SHA-256 comparison, mandatory pre-restore safety backups, retention of the 10 latest copies and deletion from the app.
+- **Server monitoring.** Native monitoring window with deep `/proc` metrics, live and historical charts, per-disk latency, synchronized cursor, drag-to-zoom, configurable thresholds, process/system/container views and snapshots — see [Monitoring and metrics](#monitoring-and-metrics).
+- **Snapshots.** Save the full buffer or the selected chart range as JSON, text and HTML reports, optionally including processes, per-core processes and active server users.
 - **Import and export.** Tabby format, including profile metadata.
 - **Appearance.** Dark and light palettes, blue and green accents, a custom accent colour, separate interface and terminal fonts, and a terminal cursor style.
 - **Two languages.** English and Russian.
-- **Updates.** Releases built and published from a tag, and new-version checks against GitHub tags in Settings.
-- **Server metrics.** For the active tab in the sidebar: CPU load, load average, disk wait and memory, refreshed once a second.
-- **Portable vault.** The folder that holds the database can be moved anywhere on disk.
+- **Updates.** Startup notification when a new GitHub release is available, with download/install and a setting to disable notifications.
+- **Portable vault.** The folder that holds the database can be moved or switched from Settings and the app restarts cleanly on the selected vault.
 
 <p align="center">
   <img src="images/Demo-Elka.gif" alt="Elka demo" width="100%"/>
