@@ -43,6 +43,7 @@ type AppSettings struct {
 	ServerMetrics            bool   `json:"serverMetrics"`
 	InputBroadcastProtection bool   `json:"inputBroadcastProtection"`
 	MonitorDebugLog          bool   `json:"monitorDebugLog"`
+	ShowUpdateNotifications  bool   `json:"showUpdateNotifications"`
 	// MonitorLogPath is read-only and filled by GetSettings so the settings page can show where
 	// the monitoring helper writes its diagnostic log.
 	MonitorLogPath        string         `json:"monitorLogPath,omitempty"`
@@ -130,6 +131,7 @@ func (s *SettingsService) GetSettings() (AppSettings, error) {
 		ShowSidebarToggle:        true,
 		ServerMetrics:            true,
 		InputBroadcastProtection: true,
+		ShowUpdateNotifications:  true,
 		HostViewMode:             "cards",
 		GroupViewMode:            "tree",
 		AppBackgroundColor:       "#09090b",
