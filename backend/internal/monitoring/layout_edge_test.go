@@ -101,6 +101,16 @@ func TestLayoutEdgeSamples(t *testing.T) {
 	m.snapshotDialogOpen = true
 	m.layout(gtx)
 	m.snapshotDialogOpen = false
+	m.rangeDropdown.open = true
+	m.rangeDropdown.custom = true
+	m.layout(gtx)
+	m.rangeDropdown.open = false
+	m.rangeDropdown.custom = false
+	m.intervalDropdown.open = true
+	m.intervalDropdown.custom = true
+	m.layout(gtx)
+	m.intervalDropdown.open = false
+	m.intervalDropdown.custom = false
 	for subtab := 0; subtab <= 2; subtab++ {
 		m.activeTab = tabSystem
 		m.systemSubtabs = subtab

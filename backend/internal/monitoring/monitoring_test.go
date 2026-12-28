@@ -175,6 +175,51 @@ func TestParseCoreProcessGroupsIncludesEveryCore(t *testing.T) {
 	}
 }
 
+func TestChartSeriesWindowSupportsCustomSelection(t *testing.T) {
+	history := make([]Sample, 0, 10)
+	for index := 0; index < 10; index++ {
+		history = append(history, Sample{Timestamp: int64(index) * 1000, CPU: float64(index)})
+	}
+	m := &monitorApp{chartMinutes: 5}
+	m.chart.customWindow = true
+	m.chart.customStartMs = 2500
+	m.chart.customEndMs = 6500
+
+	visible, window := m.chartSeriesWindow(history, 20000)
+	if window.startMs != 2500 || window.endMs != 6500 {
+		t.Fatalf("unexpected custom window: %+v", window)
+	}
+	if len(visible) != 4 || visible[0].Timestamp != 3000 || visible[len(visible)-1].Timestamp != 6000 {
+		t.Fatalf("unexpected samples in custom window: %+v", visible)
+	}
+
+	m.chart.customWindow = false
+	visible, window = m.chartSeriesWindow(history, 400000)
+	if window.endMs != 400000 || window.startMs != 400000-5*60*1000 {
+		t.Fatalf("unexpected live window: %+v", window)
+	}
+	if len(visible) != 0 {
+		t.Fatalf("old samples should be outside live 5 minute window: %+v", visible)
+	}
+}
+
+func TestChartPointerMappingUsesPlotBounds(t *testing.T) {
+	geom := chartGeometry{left: 100, top: 20, right: 500, bottom: 220}
+	window := chartWindow{startMs: 10000, endMs: 50000}
+	if got := chartTimeAtX(300, geom, window); got != 30000 {
+		t.Fatalf("middle of plot = %d, want 30000", got)
+	}
+	if got := chartTimeAtX(0, geom, window); got != 10000 {
+		t.Fatalf("left clamp = %d, want 10000", got)
+	}
+	if got := chartTimeAtX(999, geom, window); got != 50000 {
+		t.Fatalf("right clamp = %d, want 50000", got)
+	}
+	if got := chartXAtTime(30000, geom, window); got != 300 {
+		t.Fatalf("x at middle = %v, want 300", got)
+	}
+}
+
 func TestSnapshotStatusAutoClears(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -319,7 +364,7 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 	if !strings.Contains(string(html), "line &lt;two&gt;") {
 		t.Fatal("HTML snapshot must escape log content")
 	}
-	for _, needle := range []string{"Disk await", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5", "PSI pressure", "CPU system / softirq / steal", "Disk queue", "TCP retransmits / overflows", "Memory dirty / writeback", "очередь", "Процессы (все)", "Процессы по ядрам CPU", "/sbin/init", "Выбранный диапазон на графиках: 5 мин"} {
+	for _, needle := range []string{"Disk await", "Disk await · sda", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5", "PSI pressure", "CPU system / softirq / steal", "Disk queue", "TCP retransmits / overflows", "Memory dirty / writeback", "очередь", "Процессы (все)", "Процессы по ядрам CPU", "/sbin/init", "Выбранный диапазон на графиках: 5 мин"} {
 		if !strings.Contains(string(html), needle) {
 			t.Fatalf("HTML snapshot is missing %q", needle)
 		}
@@ -428,22 +473,40 @@ func TestBuildChartWindowUsesRequestedRangeEvenWithLittleData(t *testing.T) {
 	}
 }
 
-func TestChartRangeEditorAppliesImmediately(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
-	if m.chartMinutes != 5 {
-		t.Fatalf("default chart range must be 5 minutes, got %v", m.chartMinutes)
+func TestCustomRangeAndIntervalParsing(t *testing.T) {
+	if minutes, ok := parseRangeMinutes(" 12,5 "); !ok || minutes != 12.5 {
+		t.Fatalf("valid custom range rejected: %v %v", minutes, ok)
 	}
-	m.chartRangeEditor.SetText("12")
-	m.syncChartRangeFromEditor()
-	if m.chartMinutes != 12 || m.chartRangeStatus != "" {
-		t.Fatalf("valid input must apply immediately: minutes=%v status=%q", m.chartMinutes, m.chartRangeStatus)
+	for _, value := range []string{"", "0", "1441", "abc", "NaN"} {
+		if _, ok := parseRangeMinutes(value); ok {
+			t.Fatalf("invalid custom range accepted: %q", value)
+		}
 	}
-	m.chartRangeEditor.SetText("0")
-	m.syncChartRangeFromEditor()
-	if m.chartMinutes != 12 || m.chartRangeStatus == "" {
-		t.Fatalf("invalid input must keep previous range and show a message: minutes=%v status=%q", m.chartMinutes, m.chartRangeStatus)
+	if seconds, ok := parseIntervalSeconds(" 15 "); !ok || seconds != 15 {
+		t.Fatalf("valid custom interval rejected: %v %v", seconds, ok)
+	}
+	for _, value := range []string{"", "0", "3601", "-5", "abc"} {
+		if _, ok := parseIntervalSeconds(value); ok {
+			t.Fatalf("invalid custom interval accepted: %q", value)
+		}
+	}
+}
+
+func TestChartRangePresetsAndFormatting(t *testing.T) {
+	foundDefault := false
+	for _, minutes := range chartRangeOptions {
+		if minutes == 5 {
+			foundDefault = true
+		}
+		if formatRangeOption(minutes) == "" {
+			t.Fatalf("empty label for range option %v", minutes)
+		}
+	}
+	if !foundDefault {
+		t.Fatalf("default 5 minute range is missing from dropdown options: %v", chartRangeOptions)
+	}
+	if got := formatRangeOption(60); got != "1 ч" {
+		t.Fatalf("60 minutes formatted as %q", got)
 	}
 }
 

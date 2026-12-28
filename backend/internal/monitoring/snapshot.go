@@ -403,6 +403,11 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 
 	thresholds := snapshot.Thresholds
 	specs := chartSpecs(thresholds)
+	currentSample := Sample{}
+	if snapshot.Current != nil {
+		currentSample = *snapshot.Current
+	}
+	specs = append(specs, diskChartSpecs(snapshot.History, currentSample, snapshot.Current != nil, thresholds)...)
 	b.WriteString("<div class=\"grid\">")
 	for _, spec := range specs {
 		fmt.Fprintf(&b, "<div class=\"card\"><h3>%s%s</h3><div class=\"chart\">", html.EscapeString(spec.Title), thresholdBadge(spec))

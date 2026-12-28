@@ -318,9 +318,12 @@ type monitorApp struct {
 	systemSelectedTimerKey     string
 
 	// Overview time range and sampling frequency.
-	chartRangeEditor     widget.Editor
-	chartRangeStatus     string
 	chartMinutes         float64
+	chartResetClick      widget.Clickable
+	rangePresetClicks    [8]widget.Clickable
+	rangeDropdown        chartDropdownState
+	intervalDropdown     chartDropdownState
+	chart                chartInteraction
 	sampleInterval       int
 	sampleIntervalClicks [6]widget.Clickable
 	collectorCancel      context.CancelFunc
@@ -475,8 +478,8 @@ func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowCon
 	m.tailPath.SetText("/var/log/syslog")
 	m.grepPath.SingleLine = true
 	m.grepPattern.SingleLine = true
-	m.chartRangeEditor.SingleLine = true
-	m.chartRangeEditor.SetText("5")
+	m.rangeDropdown.editor.SingleLine = true
+	m.intervalDropdown.editor.SingleLine = true
 	m.toolLines.SingleLine = true
 	m.grepPath.SetText("/var/log/syslog")
 	m.tcpdumpPackets.SetText("100")
@@ -818,11 +821,44 @@ func (m *monitorApp) closeCommandClient() {
 
 func (m *monitorApp) layout(gtx layout.Context) {
 	paint.FillShape(gtx.Ops, colorBg, clip.Rect{Max: gtx.Constraints.Max}.Op())
-	layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(m.layoutToolbar),
-		layout.Rigid(m.layoutTabs),
-		layout.Flexed(1, m.layoutContent),
-	)
+	height := gtx.Constraints.Max.Y
+	crossMin, crossMax := gtx.Constraints.Min.X, gtx.Constraints.Max.X
+
+	toolbarGtx := gtx
+	toolbarGtx.Constraints = layout.Constraints{Min: image.Pt(crossMin, 0), Max: image.Pt(crossMax, height)}
+	toolbarMacro := op.Record(gtx.Ops)
+	toolbarDims := m.layoutToolbar(toolbarGtx)
+	toolbarCall := toolbarMacro.Stop()
+
+	remaining := height - toolbarDims.Size.Y
+	if remaining < 0 {
+		remaining = 0
+	}
+	tabsGtx := gtx
+	tabsGtx.Constraints = layout.Constraints{Min: image.Pt(crossMin, 0), Max: image.Pt(crossMax, remaining)}
+	tabsMacro := op.Record(gtx.Ops)
+	tabsDims := m.layoutTabs(tabsGtx)
+	tabsCall := tabsMacro.Stop()
+
+	remaining -= tabsDims.Size.Y
+	if remaining < 0 {
+		remaining = 0
+	}
+	contentGtx := gtx
+	contentGtx.Constraints = layout.Constraints{Min: image.Pt(crossMin, remaining), Max: image.Pt(crossMax, remaining)}
+	contentMacro := op.Record(gtx.Ops)
+	m.layoutContent(contentGtx)
+	contentCall := contentMacro.Stop()
+
+	// Paint content before the bars so dropdown menus opened from the top-right controls overlay
+	// the dashboard instead of being hidden underneath it.
+	contentOffset := op.Offset(image.Pt(0, toolbarDims.Size.Y+tabsDims.Size.Y)).Push(gtx.Ops)
+	contentCall.Add(gtx.Ops)
+	contentOffset.Pop()
+	tabsOffset := op.Offset(image.Pt(0, toolbarDims.Size.Y)).Push(gtx.Ops)
+	tabsCall.Add(gtx.Ops)
+	tabsOffset.Pop()
+	toolbarCall.Add(gtx.Ops)
 }
 
 func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
@@ -831,12 +867,14 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		m.snapshotUseSelectedRange = false
 		m.snapshotIncludeProcesses.Value = false
 		m.snapshotIncludeCoreProcesses.Value = false
+		m.rangeDropdown.open = false
+		m.intervalDropdown.open = false
 		m.invalidate()
 	}
 	if m.themeToggleClick.Clicked(gtx) {
 		m.toggleTheme()
 	}
-	return layout.Inset{Top: unit.Dp(12), Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(10), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				m.mu.RLock()
@@ -844,27 +882,36 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 				errText := m.lastError
 				snapshotStatus := m.snapshotStatus
 				m.mu.RUnlock()
+				text := fmt.Sprintf("Хост: %s · %s", m.cfg.Host, status)
+				if errText != "" {
+					text += " · " + errText
+				}
 				children := []layout.FlexChild{
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "Elka Monitoring — "+m.cfg.Title, 20, colorFg)
+						return m.label(gtx, "Elka Monitoring — "+m.cfg.Title, 15, colorFg)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						text := fmt.Sprintf("Хост: %s · %s", m.cfg.Host, status)
-						if errText != "" {
-							text += " · " + errText
-						}
-						return m.label(gtx, text, 14, colorMuted)
+						return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							label := material.Label(m.theme, 12, text)
+							label.Color = colorMuted
+							label.MaxLines = 1
+							return label.Layout(gtx)
+						})
 					}),
 				}
 				if snapshotStatus != "" {
-					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						label := material.Label(m.theme, 13, snapshotStatus)
+					children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						label := material.Label(m.theme, 12, snapshotStatus)
 						label.Color = colorMuted
 						label.MaxLines = 1
-						return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, label.Layout)
+						return layout.Inset{Left: unit.Dp(10)}.Layout(gtx, label.Layout)
+					}))
+				} else {
+					children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
 					}))
 				}
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				themeLabel := "Светлая тема"
@@ -874,14 +921,16 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 				btn := material.Button(m.theme, &m.themeToggleClick, themeLabel)
 				btn.Background = colorInput
 				btn.Color = colorFg
-				btn.TextSize = 14
-				btn.Inset = layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}
-				return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, btn.Layout)
+				btn.TextSize = 12
+				btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
+				return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, btn.Layout)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				btn := material.Button(m.theme, &m.snapshotClick, "Снапшот")
 				btn.Background = colorAccent
 				btn.Color = colorBg
+				btn.TextSize = 12
+				btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(10), Right: unit.Dp(10)}
 				return btn.Layout(gtx)
 			}),
 		)
@@ -889,7 +938,7 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 }
 
 func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
-	return layout.Inset{Bottom: unit.Dp(10), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return layout.Inset{Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Stack{}.Layout(gtx,
 			layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 				rect := image.Rectangle{Max: gtx.Constraints.Min}
@@ -904,7 +953,7 @@ func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 				return layout.Dimensions{Size: gtx.Constraints.Min}
 			}),
 			layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(4), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(3), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					children := make([]layout.FlexChild, 0, len(tabTitles)+1)
 					for index, title := range tabTitles {
 						index := index
@@ -913,15 +962,30 @@ func (m *monitorApp) layoutTabs(gtx layout.Context) layout.Dimensions {
 							if m.tabClicks[index].Clicked(gtx) {
 								m.activeTab = index
 								m.snapshotDialogOpen = false
+								m.chart.hoverActive = false
+								m.chart.dragging = false
+								m.chart.dragChart = ""
+								m.rangeDropdown.open = false
+								m.intervalDropdown.open = false
 							}
-							return m.pillButton(gtx, &m.tabClicks[index], title, m.activeTab == index, 14,
-								layout.Inset{Top: unit.Dp(7), Bottom: unit.Dp(7), Left: unit.Dp(14), Right: unit.Dp(14)},
+							return m.pillButton(gtx, &m.tabClicks[index], title, m.activeTab == index, 13,
+								layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(5), Left: unit.Dp(10), Right: unit.Dp(10)},
 								color.NRGBA{}, colorInput, colorAccent)
 						}))
 					}
 					children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 						return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
 					}))
+					children = append(children,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return m.layoutRangeControl(gtx)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return m.layoutIntervalControl(gtx)
+							})
+						}),
+					)
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Gap: gtx.Dp(unit.Dp(4))}.Layout(gtx, children...)
 				})
 			}),
@@ -1025,8 +1089,14 @@ func (m *monitorApp) takeSnapshot(options SnapshotOptions) {
 	history := m.history
 	historyRange := "Весь буфер"
 	if options.UseSelectedRange {
-		history, _ = buildChartWindow(m.history, m.chartMinutes, time.Now().UnixMilli())
-		historyRange = fmt.Sprintf("Выбранный диапазон на графиках: %s мин", formatMinutes(m.chartMinutes))
+		history, _ = m.chartSeriesWindow(m.history, time.Now().UnixMilli())
+		if m.chart.customWindow {
+			historyRange = fmt.Sprintf("Выбранный диапазон на графиках: %s–%s",
+				time.UnixMilli(m.chart.customStartMs).Format("15:04:05"),
+				time.UnixMilli(m.chart.customEndMs).Format("15:04:05"))
+		} else {
+			historyRange = fmt.Sprintf("Выбранный диапазон на графиках: %s мин", formatMinutes(m.chartMinutes))
+		}
 	}
 	snapshot := Snapshot{
 		GeneratedAt:    time.Now().Format(time.RFC3339),

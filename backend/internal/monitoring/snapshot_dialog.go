@@ -20,7 +20,7 @@ func (m *monitorApp) layoutSnapshotDialog(gtx layout.Context) layout.Dimensions 
 	m.mu.RLock()
 	allCount := len(m.history)
 	minutes := m.chartMinutes
-	selectedHistory, _ := buildChartWindow(m.history, minutes, now)
+	selectedHistory, _ := m.chartSeriesWindow(m.history, now)
 	selectedCount := len(selectedHistory)
 	m.mu.RUnlock()
 

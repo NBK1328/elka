@@ -732,6 +732,14 @@ func (m *monitorApp) optionButton(gtx layout.Context, click *widget.Clickable, l
 	})
 }
 
+func (m *monitorApp) compactOptionButton(gtx layout.Context, click *widget.Clickable, label string, active bool) layout.Dimensions {
+	return layout.Inset{Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return m.pillButton(gtx, click, label, active, 12,
+			layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(7), Right: unit.Dp(7)},
+			colorInput, colorBorder, colorAccent)
+	})
+}
+
 func (m *monitorApp) layoutTools(gtx layout.Context) layout.Dimensions {
 	tools := []string{"tcpdump", "tail", "grep"}
 	for index, title := range tools {

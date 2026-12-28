@@ -6,7 +6,6 @@ import (
 	"image/color"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -376,97 +375,26 @@ func chartStatus(spec chartSpec, sample Sample, cores int) string {
 // ---------------------------------------------------------------------------
 
 func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
-	m.syncChartRangeFromEditor()
-	for index, option := range sampleIntervalOptions {
-		if m.sampleIntervalClicks[index].Clicked(gtx) {
-			m.setSampleInterval(option)
-		}
-	}
-	// Range controls are UI state and never locked with the metrics. There is no Apply button:
-	// typing a valid number of minutes updates the graphs immediately.
-	rangeBar := func(gtx layout.Context) layout.Dimensions {
-		return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return m.label(gtx, "Показывать за:", 13, colorMuted)
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							gtx.Constraints.Min.X = gtx.Dp(unit.Dp(64))
-							gtx.Constraints.Max.X = gtx.Constraints.Min.X
-							return m.editor(gtx, &m.chartRangeEditor, "5")
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, "минут", 13, colorMuted)
-							})
-						}),
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							status := m.chartRangeStatus
-							colorStatus := colorMuted
-							if status == "" {
-								status = fmt.Sprintf("Окно графика: %s мин · в буфере: %d точек · интервал %d с", formatMinutes(m.chartMinutes), len(m.history), m.sampleInterval)
-							} else {
-								colorStatus = colorWarn
-							}
-							label := material.Label(m.theme, 12, status)
-							label.Color = colorStatus
-							label.Alignment = text.End
-							label.MaxLines = 1
-							return label.Layout(gtx)
-						}),
-					)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						children := []layout.FlexChild{
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, "Частота измерений:", 13, colorMuted)
-							}),
-						}
-						for index, option := range sampleIntervalOptions {
-							index := index
-							option := option
-							children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return layout.Inset{Left: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return m.optionButton(gtx, &m.sampleIntervalClicks[index], fmt.Sprintf("%d с", option), m.sampleInterval == option)
-								})
-							}))
-						}
-						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
-					})
-				}),
-			)
-		})
-	}
-
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.lastError != "" && len(m.history) == 0 {
 		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(rangeBar),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, "Нет данных мониторинга", 17, colorFg)
-							}),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return m.label(gtx, m.lastError, 14, colorCrit)
-							}),
-						)
-					})
-				}),
-			)
+			return m.card(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, "Нет данных мониторинга", 17, colorFg)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, m.lastError, 14, colorCrit)
+					}),
+				)
+			})
 		})
 	}
 
 	thresholds := m.thresholds
 	windowEnd := time.Now().UnixMilli()
-	history, chartWindow := buildChartWindow(m.history, m.chartMinutes, windowEnd)
+	history, chartWindow := m.chartSeriesWindow(m.history, windowEnd)
 	current := m.current
 	hasCurrent := m.hasCurrent
 	cores := 1
@@ -563,17 +491,10 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 		rows = nextRows
 	}
 
-	return layout.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, rangeBar)
-			}),
-			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return m.overviewList.Layout(gtx, len(rows), func(gtx layout.Context, index int) layout.Dimensions {
-					return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, rows[index])
-				})
-			}),
-		)
+	return layout.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(4), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return m.overviewList.Layout(gtx, len(rows), func(gtx layout.Context, index int) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(9)}.Layout(gtx, rows[index])
+		})
 	})
 }
 
@@ -607,28 +528,20 @@ func coreNumber(name string, fallback int) int {
 
 // syncChartRangeFromEditor applies a valid number immediately while the user types. There is no
 // Apply button: the range changes as soon as the text is a valid number of minutes.
-func (m *monitorApp) syncChartRangeFromEditor() {
-	minutes, err := strconv.ParseFloat(strings.TrimSpace(m.chartRangeEditor.Text()), 64)
-	if err != nil || math.IsNaN(minutes) || math.IsInf(minutes, 0) || minutes < 1 || minutes > 1440 {
-		const message = "Введите число минут от 1 до 1440"
-		if m.chartRangeStatus != message {
-			m.chartRangeStatus = message
-			m.invalidate()
+func (m *monitorApp) chartSeriesWindow(history []Sample, nowMs int64) ([]Sample, chartWindow) {
+	if m.chart.customWindow && m.chart.customEndMs > m.chart.customStartMs {
+		window := chartWindow{startMs: m.chart.customStartMs, endMs: m.chart.customEndMs}
+		start := 0
+		for start < len(history) && history[start].Timestamp < window.startMs {
+			start++
 		}
-		return
+		end := start
+		for end < len(history) && history[end].Timestamp <= window.endMs {
+			end++
+		}
+		return history[start:end], window
 	}
-	changed := false
-	if minutes != m.chartMinutes {
-		m.chartMinutes = minutes
-		changed = true
-	}
-	if m.chartRangeStatus != "" {
-		m.chartRangeStatus = ""
-		changed = true
-	}
-	if changed {
-		m.invalidate()
-	}
+	return buildChartWindow(history, m.chartMinutes, nowMs)
 }
 
 func formatMinutes(minutes float64) string {
@@ -973,6 +886,13 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 	if plotW <= 2 || plotH <= 2 {
 		return layout.Dimensions{Size: size}
 	}
+	geom := chartGeometry{
+		left:   leftMargin,
+		top:    topMargin,
+		right:  width - rightMargin,
+		bottom: height - bottomMargin,
+	}
+	m.processChartPointer(gtx, spec, geom, window)
 
 	scale := 1.0
 	if spec.Title == "Load average" && cores > 0 {
@@ -1128,6 +1048,8 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 		emptyH := gtx.Dp(unit.Dp(18))
 		midY := int(topMargin + plotH/2)
 		m.drawTextInRect(gtx, "нет данных за выбранный период", image.Rect(int(leftMargin), midY-emptyH/2, int(width-rightMargin), midY+emptyH/2), 12, colorMuted, text.Middle)
+		m.drawChartInteraction(gtx, spec, geom, window)
+		m.registerChartPointer(gtx, spec, geom)
 		return layout.Dimensions{Size: size}
 	}
 
@@ -1174,6 +1096,8 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 			paint.FillShape(gtx.Ops, col, clip.UniformRRect(dotRect, dot/2).Op(gtx.Ops))
 		}
 	}
+	m.drawChartInteraction(gtx, spec, geom, window)
+	m.registerChartPointer(gtx, spec, geom)
 	return layout.Dimensions{Size: size}
 }
 
