@@ -175,6 +175,41 @@ func TestParseCoreProcessGroupsIncludesEveryCore(t *testing.T) {
 	}
 }
 
+func TestMetricsPauseFreezesWindowWhileKeepingConnection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := newMonitorApp(ctx, cancel, WindowConfig{Title: "test", Host: "example.com", AppDir: t.TempDir()})
+	m.connected = true
+	m.status = "Подключено"
+
+	m.setMetricsPaused(true)
+	m.mu.RLock()
+	paused := m.metricsPaused
+	frozen := m.pausedWindowEndMs
+	status := m.status
+	connected := m.connected
+	m.mu.RUnlock()
+	if !paused || frozen <= 0 || status != "Пауза" || !connected {
+		t.Fatalf("unexpected paused state: paused=%v frozen=%d status=%q connected=%v", paused, frozen, status, connected)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if got := m.chartNowMs(); got != frozen {
+		t.Fatalf("paused chart window moved: got %d, want %d", got, frozen)
+	}
+
+	m.setMetricsPaused(false)
+	m.mu.RLock()
+	paused = m.metricsPaused
+	frozen = m.pausedWindowEndMs
+	m.mu.RUnlock()
+	if paused || frozen != 0 {
+		t.Fatalf("unexpected resumed state: paused=%v frozen=%d", paused, frozen)
+	}
+	if got := m.chartNowMs(); got <= frozen {
+		t.Fatalf("live chart window is not current: %d", got)
+	}
+}
+
 func TestChartSeriesWindowSupportsCustomSelection(t *testing.T) {
 	history := make([]Sample, 0, 10)
 	for index := 0; index < 10; index++ {
@@ -200,6 +235,25 @@ func TestChartSeriesWindowSupportsCustomSelection(t *testing.T) {
 	}
 	if len(visible) != 0 {
 		t.Fatalf("old samples should be outside live 5 minute window: %+v", visible)
+	}
+}
+
+func TestChartSeriesBreaksAcrossPauseGap(t *testing.T) {
+	history := make([]Sample, 0, 10)
+	for index := 0; index < 5; index++ {
+		history = append(history, Sample{Timestamp: int64(index) * 1000, CPU: 10})
+	}
+	for index := 0; index < 5; index++ {
+		history = append(history, Sample{Timestamp: 20000 + int64(index)*1000, CPU: 20})
+	}
+	spec := chartSpec{Title: "CPU", SeriesCount: 1, Series: func(s Sample) [4]float64 { return [4]float64{s.CPU} }}
+	window := chartWindow{startMs: 0, endMs: 30000}
+	segments := decimateChartSeries(history, spec, 0, window, 500, 2500)
+	if len(segments) != 2 {
+		t.Fatalf("expected a break across the pause gap, got %d segment(s): %+v", len(segments), segments)
+	}
+	if segments[0][len(segments[0])-1].timestamp != 4000 || segments[1][0].timestamp != 20000 {
+		t.Fatalf("unexpected segment boundaries: %+v", segments)
 	}
 }
 

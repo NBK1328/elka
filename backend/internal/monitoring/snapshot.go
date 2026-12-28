@@ -22,6 +22,7 @@ type Snapshot struct {
 	Host             string             `json:"host"`
 	Title            string             `json:"title"`
 	Range            string             `json:"range,omitempty"`
+	SampleInterval   int                `json:"sampleInterval,omitempty"`
 	SampleCount      int                `json:"sampleCount"`
 	BufferLimit      int                `json:"bufferLimit"`
 	LogBufferLimit   int                `json:"logBufferLimit"`
@@ -411,7 +412,7 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 	b.WriteString("<div class=\"grid\">")
 	for _, spec := range specs {
 		fmt.Fprintf(&b, "<div class=\"card\"><h3>%s%s</h3><div class=\"chart\">", html.EscapeString(spec.Title), thresholdBadge(spec))
-		b.WriteString(renderSVGChart(spec, snapshot.History, snapshot.Current != nil && snapshot.Current.Cores > 0 && spec.Title == "Load average", snapshot.Current))
+		b.WriteString(renderSVGChart(spec, snapshot.History, snapshot.SampleInterval, snapshot.Current != nil && snapshot.Current.Cores > 0 && spec.Title == "Load average", snapshot.Current))
 		b.WriteString("</div></div>")
 	}
 	b.WriteString("</div>")
@@ -555,7 +556,7 @@ func thresholdBadge(spec chartSpec) string {
 	return fmt.Sprintf("<span class=\"meta\"> · порог %.0f / %.0f %s</span>", spec.Warn, spec.Crit, html.EscapeString(spec.Unit))
 }
 
-func renderSVGChart(spec chartSpec, history []Sample, loadPerCore bool, current *Sample) string {
+func renderSVGChart(spec chartSpec, history []Sample, sampleIntervalSeconds int, loadPerCore bool, current *Sample) string {
 	const width, height = 640, 210
 	const paddingLeft, paddingRight, paddingTop, paddingBottom = 54, 12, 18, 26
 	plotW := width - paddingLeft - paddingRight
@@ -660,13 +661,26 @@ func renderSVGChart(spec chartSpec, history []Sample, loadPerCore bool, current 
 	}
 	colors := []string{spec.Color, "#22d3ee", "#facc15", "#f472b6"}
 	seriesCount := spec.SeriesCount
+	gapBase := inferChartGapThresholdMs(history)
+	if sampleIntervalSeconds > 0 {
+		gapBase = chartGapThresholdMs(sampleIntervalSeconds)
+	}
+	gapMs := gapBase * int64(step)
 	for series := 0; series < seriesCount; series++ {
 		color := colors[series%len(colors)]
 		var path strings.Builder
 		started := false
+		var previousTimestamp int64
+		hasPrevious := false
 		for index, sample := range filtered {
+			if gapMs > 0 && hasPrevious && sample.Timestamp-previousTimestamp > gapMs {
+				started = false
+			}
+			previousTimestamp = sample.Timestamp
+			hasPrevious = true
 			value := spec.Series(sample)[series]
 			if value < 0 {
+				started = false
 				continue
 			}
 			x := xAt(index, len(filtered))

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"elka-desktop/backend/internal/services/ssh"
+	xssh "golang.org/x/crypto/ssh"
 )
 
 const monitorMarker = "@monitor-frame@"
@@ -910,23 +911,26 @@ func percentage(part, whole float64) float64 {
 	return clampPercent(part / whole * 100)
 }
 
-// connectCollector dials a dedicated SSH connection and starts the metrics loop. The returned stop
-// function closes the session and the connection, which terminates the remote shell loop.
-func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, intervalSeconds int, onConnected func(), onSample func(Sample)) error {
-	client, jumps, err := ssh.DialMonitorClient(config)
-	if err != nil {
-		return err
+func dialCollector(config *ssh.SSHConnectionConfig) (*xssh.Client, []*xssh.Client, error) {
+	return ssh.DialMonitorClient(config)
+}
+
+func closeCollectorConnection(client *xssh.Client, jumps []*xssh.Client) {
+	if client != nil {
+		_ = client.Close()
 	}
+	for index := len(jumps) - 1; index >= 0; index-- {
+		_ = jumps[index].Close()
+	}
+}
+
+// runCollectorSession opens one remote metrics loop on an existing SSH connection. Cancelling the
+// session context closes only the channel/session; the SSH connection itself stays alive, so pause
+// and resume can reuse it without reconnecting.
+func runCollectorSession(parent context.Context, client *xssh.Client, intervalSeconds int, onConnected func(), onSample func(Sample)) error {
 	if onConnected != nil {
 		onConnected()
 	}
-	defer func() {
-		_ = client.Close()
-		for index := len(jumps) - 1; index >= 0; index-- {
-			_ = jumps[index].Close()
-		}
-	}()
-
 	session, err := client.NewSession()
 	if err != nil {
 		return fmt.Errorf("open the monitoring channel: %w", err)
@@ -948,11 +952,13 @@ func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, i
 	go func() {
 		_, _ = io.Copy(io.Discard, stderr)
 	}()
+	sessionDone := make(chan struct{})
+	defer close(sessionDone)
 	go func() {
 		select {
 		case <-parent.Done():
 			_ = session.Close()
-			_ = client.Close()
+		case <-sessionDone:
 		}
 	}()
 
@@ -964,7 +970,7 @@ func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, i
 		line := strings.TrimSpace(scanner.Text())
 		if line == monitorMarker {
 			current := parseRawSample(pending)
-			if sample, ok := sampleFromRaw(current, previous, len(pending) > 0 && previous.cpu != nil); ok {
+			if sample, ok := sampleFromRaw(current, previous, len(pending) > 0 && previous.cpu != nil); ok && parent.Err() == nil {
 				onSample(sample)
 			}
 			previous = current
@@ -983,4 +989,15 @@ func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, i
 		return parent.Err()
 	}
 	return fmt.Errorf("monitoring connection closed")
+}
+
+// connectCollector dials a dedicated SSH connection and runs one metrics loop. It is kept as the
+// one-shot helper; the monitor window manages its own long-lived connection so pause keeps it open.
+func connectCollector(parent context.Context, config *ssh.SSHConnectionConfig, intervalSeconds int, onConnected func(), onSample func(Sample)) error {
+	client, jumps, err := dialCollector(config)
+	if err != nil {
+		return err
+	}
+	defer closeCollectorConnection(client, jumps)
+	return runCollectorSession(parent, client, intervalSeconds, onConnected, onSample)
 }

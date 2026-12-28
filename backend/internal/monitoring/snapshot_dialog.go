@@ -2,7 +2,6 @@ package monitoring
 
 import (
 	"fmt"
-	"time"
 
 	"gioui.org/layout"
 	"gioui.org/unit"
@@ -16,8 +15,8 @@ type SnapshotOptions struct {
 }
 
 func (m *monitorApp) layoutSnapshotDialog(gtx layout.Context) layout.Dimensions {
-	now := time.Now().UnixMilli()
 	m.mu.RLock()
+	now := m.chartNowMs()
 	allCount := len(m.history)
 	minutes := m.chartMinutes
 	selectedHistory, _ := m.chartSeriesWindow(m.history, now)

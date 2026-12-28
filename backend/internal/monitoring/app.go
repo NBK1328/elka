@@ -318,6 +318,10 @@ type monitorApp struct {
 	systemSelectedTimerKey     string
 
 	// Overview time range and sampling frequency.
+	pauseClick           widget.Clickable
+	metricsPaused        bool
+	pausedWindowEndMs    int64
+	collectorWake        chan struct{}
 	chartMinutes         float64
 	chartResetClick      widget.Clickable
 	rangePresetClicks    [8]widget.Clickable
@@ -421,6 +425,7 @@ func newMonitorApp(ctx context.Context, cancel context.CancelFunc, cfg WindowCon
 		thresholds:            loadThresholds(cfg.AppDir),
 		chartMinutes:          5,
 		sampleInterval:        1,
+		collectorWake:         make(chan struct{}, 1),
 		coreProcessesCore:     -1,
 		status:                "Подключение…",
 		serviceLines:          100,
@@ -677,6 +682,57 @@ func (m *monitorApp) setSampleInterval(seconds int) {
 	m.invalidate()
 }
 
+func (m *monitorApp) isMetricsPaused() bool {
+	m.mu.RLock()
+	paused := m.metricsPaused
+	m.mu.RUnlock()
+	return paused
+}
+
+func (m *monitorApp) chartNowMs() int64 {
+	if m.metricsPaused && m.pausedWindowEndMs > 0 {
+		return m.pausedWindowEndMs
+	}
+	return time.Now().UnixMilli()
+}
+
+func (m *monitorApp) wakeCollector() {
+	select {
+	case m.collectorWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *monitorApp) setMetricsPaused(paused bool) {
+	m.mu.Lock()
+	if m.metricsPaused == paused {
+		m.mu.Unlock()
+		return
+	}
+	m.metricsPaused = paused
+	cancel := m.collectorCancel
+	if paused {
+		m.pausedWindowEndMs = time.Now().UnixMilli()
+		m.status = "Пауза"
+	} else {
+		m.pausedWindowEndMs = 0
+		if m.connected {
+			m.status = "Загрузка метрик…"
+		} else {
+			m.status = "Подключение…"
+		}
+	}
+	m.mu.Unlock()
+	if paused && cancel != nil {
+		// Closing the current SSH session stops the remote loop; the SSH connection stays open.
+		cancel()
+	}
+	if !paused {
+		m.wakeCollector()
+	}
+	m.invalidate()
+}
+
 func (m *monitorApp) startCollector() {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -689,23 +745,69 @@ func (m *monitorApp) startCollector() {
 		}
 	}()
 	log.Printf("collector: connecting to %s:%s as %q (jumps: %d)", m.cfg.Connection.Host, fmt.Sprintf("%d", m.cfg.Connection.Port), m.cfg.Connection.Username, len(m.cfg.Connection.JumpHosts))
+	var client *xssh.Client
+	var jumps []*xssh.Client
+	defer func() { closeCollectorConnection(client, jumps) }()
 	for {
+		if m.ctx.Err() != nil {
+			return
+		}
+		if client == nil {
+			var err error
+			client, jumps, err = dialCollector(&m.cfg.Connection)
+			if err != nil {
+				log.Printf("collector: dial error: %v", err)
+				m.mu.Lock()
+				m.connected = false
+				m.status = "Нет соединения"
+				m.lastError = err.Error()
+				m.mu.Unlock()
+				m.invalidate()
+				return
+			}
+		}
+		if m.isMetricsPaused() {
+			m.mu.Lock()
+			if m.metricsPaused {
+				m.status = "Пауза"
+			}
+			m.mu.Unlock()
+			m.invalidate()
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-m.collectorWake:
+			}
+			continue
+		}
+
 		interval := m.sampleIntervalSeconds()
 		ctx, cancel := context.WithCancel(m.ctx)
 		m.mu.Lock()
 		m.collectorGeneration++
 		generation := m.collectorGeneration
 		m.collectorCancel = cancel
+		paused := m.metricsPaused
 		m.mu.Unlock()
+		if paused {
+			cancel()
+			continue
+		}
 		log.Printf("collector: sampling interval %d s", interval)
-		err := connectCollector(ctx, &m.cfg.Connection, interval, func() {
+		err := runCollectorSession(ctx, client, interval, func() {
 			log.Printf("collector: SSH connected, waiting for first metrics sample")
 			m.mu.Lock()
-			m.status = "Загрузка метрик…"
+			if !m.metricsPaused {
+				m.status = "Загрузка метрик…"
+			}
 			m.mu.Unlock()
 			m.invalidate()
 		}, func(sample Sample) {
 			m.mu.Lock()
+			if m.metricsPaused {
+				m.mu.Unlock()
+				return
+			}
 			m.current = sample
 			m.hasCurrent = true
 			// Only the latest sample needs per-core/interface/disk/user details for the UI and
@@ -724,19 +826,27 @@ func (m *monitorApp) startCollector() {
 		if m.collectorGeneration == generation {
 			m.collectorCancel = nil
 		}
+		paused = m.metricsPaused
 		m.mu.Unlock()
 		if m.ctx.Err() != nil {
 			return
 		}
+		if paused {
+			continue
+		}
 		if intentional {
 			m.mu.Lock()
-			m.status = "Переподключение…"
+			if !m.metricsPaused {
+				m.status = "Переподключение…"
+			}
 			m.mu.Unlock()
 			m.invalidate()
 			continue
 		}
 		if err != nil {
 			log.Printf("collector: stopped with error: %v", err)
+			closeCollectorConnection(client, jumps)
+			client, jumps = nil, nil
 			m.mu.Lock()
 			m.connected = false
 			m.status = "Нет соединения"
@@ -871,9 +981,13 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		m.intervalDropdown.open = false
 		m.invalidate()
 	}
+	if m.pauseClick.Clicked(gtx) {
+		m.setMetricsPaused(!m.isMetricsPaused())
+	}
 	if m.themeToggleClick.Clicked(gtx) {
 		m.toggleTheme()
 	}
+	paused := m.isMetricsPaused()
 	return layout.Inset{Top: unit.Dp(5), Bottom: unit.Dp(10), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -912,6 +1026,22 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 					}))
 				}
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				pauseLabel := "Пауза"
+				background := colorInput
+				textColor := colorFg
+				if paused {
+					pauseLabel = "Продолжить"
+					background = colorWarn
+					textColor = colorBg
+				}
+				btn := material.Button(m.theme, &m.pauseClick, pauseLabel)
+				btn.Background = background
+				btn.Color = textColor
+				btn.TextSize = 12
+				btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
+				return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, btn.Layout)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				themeLabel := "Светлая тема"
@@ -1089,7 +1219,7 @@ func (m *monitorApp) takeSnapshot(options SnapshotOptions) {
 	history := m.history
 	historyRange := "Весь буфер"
 	if options.UseSelectedRange {
-		history, _ = m.chartSeriesWindow(m.history, time.Now().UnixMilli())
+		history, _ = m.chartSeriesWindow(m.history, m.chartNowMs())
 		if m.chart.customWindow {
 			historyRange = fmt.Sprintf("Выбранный диапазон на графиках: %s–%s",
 				time.UnixMilli(m.chart.customStartMs).Format("15:04:05"),
@@ -1098,11 +1228,16 @@ func (m *monitorApp) takeSnapshot(options SnapshotOptions) {
 			historyRange = fmt.Sprintf("Выбранный диапазон на графиках: %s мин", formatMinutes(m.chartMinutes))
 		}
 	}
+	sampleInterval := m.sampleInterval
+	if sampleInterval < 1 {
+		sampleInterval = 1
+	}
 	snapshot := Snapshot{
 		GeneratedAt:    time.Now().Format(time.RFC3339),
 		Host:           m.cfg.Host,
 		Title:          m.cfg.Title,
 		Range:          historyRange,
+		SampleInterval: sampleInterval,
 		SampleCount:    len(history),
 		BufferLimit:    SampleBufferLimit,
 		LogBufferLimit: LogBufferLimit,

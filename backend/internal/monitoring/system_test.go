@@ -193,8 +193,8 @@ func TestDecimateChartSeriesIsStableWhenWindowSlides(t *testing.T) {
 	if got, _ := buildChartWindow(history[:902], 10, end2); len(got) != len(visible2) {
 		t.Fatalf("unexpected second visible slice: %d vs %d", len(got), len(visible2))
 	}
-	segments1 := decimateChartSeries(visible1, spec, 0, window1, maxPoints)
-	segments2 := decimateChartSeries(visible2, spec, 0, window2, maxPoints)
+	segments1 := decimateChartSeries(visible1, spec, 0, window1, maxPoints, 5000)
+	segments2 := decimateChartSeries(visible2, spec, 0, window2, maxPoints, 5000)
 	if len(segments1) == 0 || len(segments2) == 0 {
 		t.Fatal("expected decimated chart points")
 	}
@@ -228,7 +228,7 @@ func TestDecimateChartSeriesIsStableWhenWindowSlides(t *testing.T) {
 	var ops op.Ops
 	gtx := layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	drawWindow := chartWindow{startMs: history[0].Timestamp, endMs: history[len(history)-1].Timestamp}
-	_, lastX, lastY, hasPoints := buildChartSeriesPath(gtx, spec, 0, history, drawWindow, func(ts int64) float32 {
+	_, lastX, lastY, hasPoints := buildChartSeriesPath(gtx, spec, 0, history, drawWindow, 5000, func(ts int64) float32 {
 		return float32(ts - drawWindow.startMs)
 	}, func(value float64) float32 {
 		return float32(value)

@@ -393,7 +393,7 @@ func (m *monitorApp) layoutOverview(gtx layout.Context) layout.Dimensions {
 	}
 
 	thresholds := m.thresholds
-	windowEnd := time.Now().UnixMilli()
+	windowEnd := m.chartNowMs()
 	history, chartWindow := m.chartSeriesWindow(m.history, windowEnd)
 	current := m.current
 	hasCurrent := m.hasCurrent
@@ -739,12 +739,45 @@ type chartPlotPoint struct {
 	value     float64
 }
 
+func chartGapThresholdMs(intervalSeconds int) int64 {
+	if intervalSeconds < 1 {
+		intervalSeconds = 1
+	}
+	threshold := int64(intervalSeconds) * 1500
+	if threshold < 2500 {
+		threshold = 2500
+	}
+	return threshold
+}
+
+func (m *monitorApp) chartGapThresholdMs() int64 {
+	return chartGapThresholdMs(m.sampleInterval)
+}
+
+func inferChartGapThresholdMs(history []Sample) int64 {
+	deltas := make([]int64, 0, 32)
+	for index := 1; index < len(history) && len(deltas) < 32; index++ {
+		if delta := history[index].Timestamp - history[index-1].Timestamp; delta > 0 {
+			deltas = append(deltas, delta)
+		}
+	}
+	if len(deltas) == 0 {
+		return 2500
+	}
+	sort.Slice(deltas, func(i, j int) bool { return deltas[i] < deltas[j] })
+	threshold := deltas[len(deltas)/2] * 3 / 2
+	if threshold < 2500 {
+		threshold = 2500
+	}
+	return threshold
+}
+
 // decimateChartSeries reduces a long sample range to a bounded set of points before drawing.
 // Buckets are aligned to absolute Unix time rather than to the first visible sample, so a sliding
 // time window does not shift the sampling phase on every update (which used to make noisy graphs
 // flicker whenever more than maxPoints samples were visible). Min/max per bucket preserves spikes,
 // and the newest sample is always emitted so the value dot stays on the live edge.
-func decimateChartSeries(history []Sample, spec chartSpec, series int, window chartWindow, maxPoints int) [][]chartPlotPoint {
+func decimateChartSeries(history []Sample, spec chartSpec, series int, window chartWindow, maxPoints int, gapMs int64) [][]chartPlotPoint {
 	if maxPoints <= 0 {
 		maxPoints = 500
 	}
@@ -768,7 +801,14 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 		if initialCap > 0 {
 			current = make([]chartPlotPoint, 0, initialCap)
 		}
+		var previousTimestamp int64
+		hasPrevious := false
 		for _, sample := range history {
+			if gapMs > 0 && hasPrevious && sample.Timestamp-previousTimestamp > gapMs {
+				closeSegment()
+			}
+			previousTimestamp = sample.Timestamp
+			hasPrevious = true
 			value := spec.Series(sample)[series]
 			if value < 0 {
 				closeSegment()
@@ -807,7 +847,18 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 	if initialCap > 0 {
 		current = make([]chartPlotPoint, 0, initialCap)
 	}
+	var previousTimestamp int64
+	hasPreviousSample := false
 	for _, sample := range history {
+		if gapMs > 0 && hasPreviousSample && sample.Timestamp-previousTimestamp > gapMs {
+			flush()
+			hasBucket = false
+			currentBucket = 0
+			closeSegment()
+			hasLastValid = false
+		}
+		previousTimestamp = sample.Timestamp
+		hasPreviousSample = true
 		value := spec.Series(sample)[series]
 		if value < 0 {
 			flush()
@@ -843,12 +894,12 @@ func decimateChartSeries(history []Sample, spec chartSpec, series int, window ch
 	return segments
 }
 
-func buildChartSeriesPath(gtx layout.Context, spec chartSpec, series int, history []Sample, window chartWindow, xAtTime func(int64) float32, yAt func(float64) float32) (clip.PathSpec, float32, float32, bool) {
+func buildChartSeriesPath(gtx layout.Context, spec chartSpec, series int, history []Sample, window chartWindow, gapMs int64, xAtTime func(int64) float32, yAt func(float64) float32) (clip.PathSpec, float32, float32, bool) {
 	var path clip.Path
 	path.Begin(gtx.Ops)
 	hasPoints := false
 	lastX, lastY := float32(0), float32(0)
-	for _, segment := range decimateChartSeries(history, spec, series, window, 500) {
+	for _, segment := range decimateChartSeries(history, spec, series, window, 500, gapMs) {
 		segmentStarted := false
 		for _, point := range segment {
 			x := xAtTime(point.timestamp)
@@ -1055,8 +1106,9 @@ func (m *monitorApp) drawChart(gtx layout.Context, spec chartSpec, history []Sam
 
 	colors := seriesColors(spec)
 	seriesCount := spec.SeriesCount
+	gapMs := m.chartGapThresholdMs()
 	for series := 0; series < seriesCount; series++ {
-		pathSpec, lastX, lastY, hasPoints := buildChartSeriesPath(gtx, spec, series, history, window, xAtTime, yAt)
+		pathSpec, lastX, lastY, hasPoints := buildChartSeriesPath(gtx, spec, series, history, window, gapMs, xAtTime, yAt)
 		if hasPoints {
 			// A dark halo under the colored line keeps it readable where it crosses grid or
 			// threshold lines.
