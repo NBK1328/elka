@@ -39,22 +39,25 @@ func NewBackupService(q *dbgen.Queries, db *sql.DB, v *vault.Vault) *BackupServi
 // CreateBackup snapshots the current hosts and uploads a new timestamped archive to the server in
 // the remote user's home directory. Older archives beyond the retention limit are removed only
 // after the new one has been written and renamed into place.
-func (s *BackupService) CreateBackup(connection *sshsrv.SSHConnectionConfig, includeSecrets bool, password string) (BackupFileInfo, error) {
+func (s *BackupService) CreateBackup(connection *sshsrv.SSHConnectionConfig, includeSecrets, encrypt bool, password string) (BackupFileInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if connection == nil {
 		return BackupFileInfo{}, fmt.Errorf("backup server connection is required")
 	}
-	if includeSecrets && password == "" {
-		return BackupFileInfo{}, fmt.Errorf("backup password is required when secrets are included")
+	if includeSecrets && !encrypt {
+		return BackupFileInfo{}, fmt.Errorf("secrets must be stored in an encrypted backup")
+	}
+	if encrypt && password == "" {
+		return BackupFileInfo{}, fmt.Errorf("backup password is required when encryption is enabled")
 	}
 
 	snapshot, err := s.localSnapshot(includeSecrets)
 	if err != nil {
 		return BackupFileInfo{}, err
 	}
-	envelope, data, err := buildArchive(&snapshot, includeSecrets, password)
+	envelope, data, err := buildArchive(&snapshot, includeSecrets, encrypt, password)
 	if err != nil {
 		return BackupFileInfo{}, err
 	}
@@ -88,6 +91,7 @@ func (s *BackupService) CreateBackup(connection *sshsrv.SSHConnectionConfig, inc
 		Size:        int64(len(data)),
 		ModifiedAt:  now.Unix(),
 		CreatedAt:   envelope.CreatedAt,
+		Encrypted:   encrypt,
 		HasSecrets:  includeSecrets,
 		Hosts:       len(snapshot.Hosts),
 		Groups:      len(snapshot.Groups),
@@ -256,7 +260,7 @@ func (s *BackupService) RestoreBackup(connection *sshsrv.SSHConnectionConfig, fi
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	preEnvelope, preData, err := buildArchive(&localSnapshot, envelope.HasSecrets, password)
+	preEnvelope, preData, err := buildArchive(&localSnapshot, envelope.HasSecrets, envelope.Encrypted, password)
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -281,6 +285,7 @@ func (s *BackupService) RestoreBackup(connection *sshsrv.SSHConnectionConfig, fi
 			Size:        int64(len(preData)),
 			ModifiedAt:  now.Unix(),
 			CreatedAt:   preEnvelope.CreatedAt,
+			Encrypted:   envelope.Encrypted,
 			HasSecrets:  envelope.HasSecrets,
 			Hosts:       len(localSnapshot.Hosts),
 			Groups:      len(localSnapshot.Groups),

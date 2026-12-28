@@ -28,8 +28,8 @@ export function CompareBackup(connection: ssh$0.SSHConnectionConfig | null, file
  * the remote user's home directory. Older archives beyond the retention limit are removed only
  * after the new one has been written and renamed into place.
  */
-export function CreateBackup(connection: ssh$0.SSHConnectionConfig | null, includeSecrets: boolean, password: string): $CancellablePromise<$models.BackupFileInfo> {
-    return $Call.ByID(4080707095, connection, includeSecrets, password).then(($result: any) => {
+export function CreateBackup(connection: ssh$0.SSHConnectionConfig | null, includeSecrets: boolean, encrypt: boolean, password: string): $CancellablePromise<$models.BackupFileInfo> {
+    return $Call.ByID(4080707095, connection, includeSecrets, encrypt, password).then(($result: any) => {
         return $$createType1($result);
     });
 }

@@ -55,6 +55,7 @@ export class BackupFileInfo {
     "size": number;
     "modifiedAt": number;
     "createdAt": string;
+    "encrypted": boolean;
     "hasSecrets": boolean;
     "hosts": number;
     "groups": number;
@@ -76,6 +77,9 @@ export class BackupFileInfo {
         }
         if (!("createdAt" in $$source)) {
             this["createdAt"] = "";
+        }
+        if (!("encrypted" in $$source)) {
+            this["encrypted"] = false;
         }
         if (!("hasSecrets" in $$source)) {
             this["hasSecrets"] = false;

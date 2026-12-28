@@ -85,7 +85,7 @@ func TestArchiveRoundTripAndEncryption(t *testing.T) {
 		Keys:  []blob.SavedKey{{ID: "key", Type: blob.TypeKey, Name: "Key", PrivateKey: "private"}},
 	}
 
-	encryptedEnvelope, _, err := buildArchive(&snapshot, true, "backup-password")
+	encryptedEnvelope, _, err := buildArchive(&snapshot, true, true, "backup-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestArchiveRoundTripAndEncryption(t *testing.T) {
 		t.Fatal("archive with a mismatched hash was accepted")
 	}
 
-	plainEnvelope, _, err := buildArchive(&snapshot, false, "")
+	plainEnvelope, _, err := buildArchive(&snapshot, false, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +118,25 @@ func TestArchiveRoundTripAndEncryption(t *testing.T) {
 	}
 	if _, err = decodeArchive(plainEnvelope, ""); err != nil {
 		t.Fatalf("decode plain archive: %v", err)
+	}
+
+	redacted := snapshot
+	redactSnapshot(&redacted)
+	encryptedWithoutSecrets, _, err := buildArchive(&redacted, false, true, "backup-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !encryptedWithoutSecrets.Encrypted || encryptedWithoutSecrets.HasSecrets {
+		t.Fatalf("encrypted archive without secrets header = %#v", encryptedWithoutSecrets)
+	}
+	if _, err = decodeArchive(encryptedWithoutSecrets, ""); err == nil {
+		t.Fatal("encrypted archive opened without a password")
+	}
+	if _, err = decodeArchive(encryptedWithoutSecrets, "backup-password"); err != nil {
+		t.Fatalf("decode encrypted archive without secrets: %v", err)
+	}
+	if _, _, err = buildArchive(&snapshot, true, false, ""); err == nil {
+		t.Fatal("secrets were allowed in an unencrypted archive")
 	}
 }
 

@@ -62,6 +62,7 @@ type BackupFileInfo struct {
 	Size        int64  `json:"size"`
 	ModifiedAt  int64  `json:"modifiedAt"`
 	CreatedAt   string `json:"createdAt"`
+	Encrypted   bool   `json:"encrypted"`
 	HasSecrets  bool   `json:"hasSecrets"`
 	Hosts       int    `json:"hosts"`
 	Groups      int    `json:"groups"`
@@ -132,9 +133,12 @@ func canonicalSnapshot(snapshot *backupSnapshot) ([]byte, string, error) {
 	return payload, hex.EncodeToString(sum[:]), nil
 }
 
-func buildArchive(snapshot *backupSnapshot, includeSecrets bool, password string) (archiveEnvelope, []byte, error) {
-	if includeSecrets && password == "" {
-		return archiveEnvelope{}, nil, fmt.Errorf("backup password is required when secrets are included")
+func buildArchive(snapshot *backupSnapshot, includeSecrets, encrypt bool, password string) (archiveEnvelope, []byte, error) {
+	if includeSecrets && !encrypt {
+		return archiveEnvelope{}, nil, fmt.Errorf("secrets must be stored in an encrypted backup")
+	}
+	if encrypt && password == "" {
+		return archiveEnvelope{}, nil, fmt.Errorf("backup password is required when encryption is enabled")
 	}
 	payloadJSON, hash, err := canonicalSnapshot(snapshot)
 	if err != nil {
@@ -145,7 +149,7 @@ func buildArchive(snapshot *backupSnapshot, includeSecrets bool, password string
 		Kind:          archiveKind,
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
 		AppVersion:    updater.AppVersion(),
-		Encrypted:     includeSecrets,
+		Encrypted:     encrypt,
 		HasSecrets:    includeSecrets,
 		Hash:          hash,
 		Counts: archiveCounts{
@@ -156,7 +160,7 @@ func buildArchive(snapshot *backupSnapshot, includeSecrets bool, password string
 		},
 	}
 
-	if includeSecrets {
+	if encrypt {
 		saltBytes := make([]byte, archiveSaltLen)
 		if _, err = rand.Read(saltBytes); err != nil {
 			return archiveEnvelope{}, nil, fmt.Errorf("generate backup salt: %w", err)
@@ -234,6 +238,9 @@ func validateEnvelope(envelope archiveEnvelope) error {
 	if envelope.Encrypted && envelope.Salt == "" {
 		return fmt.Errorf("encrypted backup has no salt")
 	}
+	if envelope.HasSecrets && !envelope.Encrypted {
+		return fmt.Errorf("backup contains unencrypted secrets")
+	}
 	return nil
 }
 
@@ -264,6 +271,7 @@ func fileInfoFromEnvelope(name string, size int64, modifiedAt time.Time, envelop
 		Size:        size,
 		ModifiedAt:  modifiedAt.Unix(),
 		CreatedAt:   envelope.CreatedAt,
+		Encrypted:   envelope.Encrypted,
 		HasSecrets:  envelope.HasSecrets,
 		Hosts:       envelope.Counts.Hosts,
 		Groups:      envelope.Counts.Groups,

@@ -387,6 +387,7 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 		PerCore:        []CoreSample{{Name: "cpu0", CPU: 55, IOWait: 2}},
 		Disks:          []DiskSample{{Mount: "/", UsedBytes: 40, TotalBytes: 100, Percent: 40}},
 		Interfaces:     current.Interfaces,
+		Users:          current.Users,
 		Processes: []SystemProcess{
 			{PID: 1, PPID: 0, User: "root", CPU: 0.5, Memory: 0.1, RSSKB: 12000, State: "Ss", Elapsed: "10:00", Command: "/sbin/init"},
 		},
@@ -428,6 +429,24 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 		if !strings.Contains(string(text), needle) {
 			t.Fatalf("text report is missing %q:\n%s", needle, text)
 		}
+	}
+}
+
+func TestSnapshotUsersAreOptional(t *testing.T) {
+	history := []Sample{{Timestamp: 1, CPU: 10}}
+	current := history[0]
+	snapshot := Snapshot{
+		GeneratedAt: "2026-12-25T12:00:00Z",
+		Host:        "prod.example.com",
+		Title:       "prod",
+		Thresholds:  DefaultThresholds(),
+		Current:     &current,
+		History:     history,
+	}
+	text := renderTextSnapshot(snapshot)
+	htmlReport := renderHTMLSnapshot(snapshot)
+	if strings.Contains(text, "Active users") || strings.Contains(htmlReport, "Пользователи на сервере") {
+		t.Fatal("users must not be included in snapshot by default")
 	}
 }
 

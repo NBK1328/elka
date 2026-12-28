@@ -12,6 +12,7 @@ type SnapshotOptions struct {
 	UseSelectedRange     bool
 	IncludeProcesses     bool
 	IncludeCoreProcesses bool
+	IncludeUsers         bool
 }
 
 func (m *monitorApp) layoutSnapshotDialog(gtx layout.Context) layout.Dimensions {
@@ -38,6 +39,7 @@ func (m *monitorApp) layoutSnapshotDialog(gtx layout.Context) layout.Dimensions 
 			UseSelectedRange:     m.snapshotUseSelectedRange,
 			IncludeProcesses:     m.snapshotIncludeProcesses.Value,
 			IncludeCoreProcesses: m.snapshotIncludeCoreProcesses.Value,
+			IncludeUsers:         m.snapshotIncludeUsers.Value,
 		}
 		m.snapshotDialogOpen = false
 		m.takeSnapshot(options)
@@ -97,8 +99,18 @@ func (m *monitorApp) layoutSnapshotDialog(gtx layout.Context) layout.Dimensions 
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return m.label(gtx, "Пользователи сервера", 14, colorFg)
+					})
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return material.CheckBox(m.theme, &m.snapshotIncludeUsers, "Активные сеансы пользователей на сервере").Layout(gtx)
+					})
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return m.label(gtx, "По умолчанию процессы не включаются — снапшот сохраняется как раньше.", 12, colorMuted)
+						return m.label(gtx, "По умолчанию процессы и пользователи не включаются — снапшот сохраняется как раньше.", 12, colorMuted)
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {

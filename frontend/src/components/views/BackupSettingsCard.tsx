@@ -63,6 +63,7 @@ export function BackupSettingsCard() {
     const [manualCredentialId, setManualCredentialId] = useState("");
 
     const [includeSecrets, setIncludeSecrets] = useState(false);
+    const [encryptBackup, setEncryptBackup] = useState(false);
     const [backupPassword, setBackupPassword] = useState("");
     const [backupPasswordConfirm, setBackupPasswordConfirm] = useState("");
     const [creating, setCreating] = useState(false);
@@ -160,8 +161,9 @@ export function BackupSettingsCard() {
     };
 
     const connection = buildConnection();
+    const shouldEncrypt = includeSecrets || encryptBackup;
     const passwordsValid = backupPassword.length > 0 && backupPassword === backupPasswordConfirm;
-    const canCreate = !!connection && !creating && (!includeSecrets || passwordsValid);
+    const canCreate = !!connection && !creating && (!shouldEncrypt || passwordsValid);
 
     const refreshBackups = async (activeConnection: SSHConnectionConfig, quiet = false) => {
         if (!quiet) {
@@ -188,7 +190,7 @@ export function BackupSettingsCard() {
         setCreateError(null);
         setCreateStatus(null);
         try {
-            const info = await BackupService.CreateBackup(activeConnection, includeSecrets, includeSecrets ? backupPassword : "");
+            const info = await BackupService.CreateBackup(activeConnection, includeSecrets, shouldEncrypt, shouldEncrypt ? backupPassword : "");
             setCreateStatus(t("settings:backup_created", {name: info.name}));
             setBackupPassword("");
             setBackupPasswordConfirm("");
@@ -268,7 +270,7 @@ export function BackupSettingsCard() {
             const result: RestoreResult = await BackupService.RestoreBackup(
                 activeConnection,
                 selectedBackup,
-                comparison.file.hasSecrets ? restorePassword : "",
+                comparison.file.encrypted ? restorePassword : "",
             );
             await Promise.all([
                 queryClient.invalidateQueries({queryKey: HOSTS_QUERY_KEY}),
@@ -427,7 +429,11 @@ export function BackupSettingsCard() {
                         id="backup-include-secrets"
                         type="checkbox"
                         checked={includeSecrets}
-                        onChange={(event) => setIncludeSecrets(event.target.checked)}
+                        onChange={(event) => {
+                            const checked = event.target.checked;
+                            setIncludeSecrets(checked);
+                            if (checked) setEncryptBackup(true);
+                        }}
                         className="mt-0.5 size-4 accent-primary"
                     />
                     <span className="flex flex-col">
@@ -435,7 +441,25 @@ export function BackupSettingsCard() {
                         <span className="text-xs text-muted-foreground">{t("settings:backup_include_secrets_desc")}</span>
                     </span>
                 </label>
-                {includeSecrets && (
+                <label htmlFor="backup-encrypt" className={`flex items-start gap-2 ${includeSecrets ? "cursor-default" : "cursor-pointer"}`}>
+                    <input
+                        id="backup-encrypt"
+                        type="checkbox"
+                        checked={shouldEncrypt}
+                        disabled={includeSecrets}
+                        onChange={(event) => setEncryptBackup(event.target.checked)}
+                        className="mt-0.5 size-4 accent-primary"
+                    />
+                    <span className="flex flex-col">
+                        <span className="text-sm text-foreground">{t("settings:backup_encrypt")}</span>
+                        <span className="text-xs text-muted-foreground">
+                            {includeSecrets
+                                ? t("settings:backup_encrypt_forced_desc")
+                                : t("settings:backup_encrypt_desc")}
+                        </span>
+                    </span>
+                </label>
+                {shouldEncrypt && (
                     <div className="grid gap-3 sm:grid-cols-2">
                         <div className="grid gap-2">
                             <Label htmlFor="backup-password">{t("settings:backup_password_label")}</Label>
@@ -513,6 +537,7 @@ export function BackupSettingsCard() {
                                             {t("settings:backup_counts", {hosts: file.hosts, groups: file.groups})}
                                             {" · "}
                                             {file.hasSecrets ? t("settings:backup_with_secrets") : t("settings:backup_without_secrets")}
+                                            {file.encrypted && ` · ${t("settings:backup_encrypted")}`}
                                             {file.automatic && ` · ${t("settings:backup_automatic")}`}
                                         </span>
                                         {file.hasSecrets && (
@@ -551,7 +576,7 @@ export function BackupSettingsCard() {
                     <p className="text-xs text-muted-foreground">{t("settings:backup_list_empty")}</p>
                 )}
 
-                {selectedBackupInfo?.hasSecrets && (
+                {selectedBackupInfo?.encrypted && (
                     <div className="grid max-w-sm gap-2">
                         <Label htmlFor="backup-restore-password">{t("settings:backup_restore_password_label")}</Label>
                         <PasswordInput
@@ -566,7 +591,7 @@ export function BackupSettingsCard() {
                 <div className="flex flex-wrap items-center gap-3">
                     <Button
                         type="button"
-                        disabled={!connection || !selectedBackup || checkingPlan || restoring || (selectedBackupInfo?.hasSecrets === true && !restorePassword)}
+                        disabled={!connection || !selectedBackup || checkingPlan || restoring || (selectedBackupInfo?.encrypted === true && !restorePassword)}
                         onClick={() => void checkRestore()}
                     >
                         {checkingPlan

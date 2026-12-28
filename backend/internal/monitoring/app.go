@@ -141,6 +141,7 @@ type monitorApp struct {
 	snapshotUseSelectedRange         bool
 	snapshotIncludeProcesses         widget.Bool
 	snapshotIncludeCoreProcesses     widget.Bool
+	snapshotIncludeUsers             widget.Bool
 	snapshotDialogRangeAllClick      widget.Clickable
 	snapshotDialogRangeSelectedClick widget.Clickable
 	snapshotDialogCancelClick        widget.Clickable
@@ -977,6 +978,7 @@ func (m *monitorApp) layoutToolbar(gtx layout.Context) layout.Dimensions {
 		m.snapshotUseSelectedRange = false
 		m.snapshotIncludeProcesses.Value = false
 		m.snapshotIncludeCoreProcesses.Value = false
+		m.snapshotIncludeUsers.Value = false
 		m.rangeDropdown.open = false
 		m.intervalDropdown.open = false
 		m.invalidate()
@@ -1247,6 +1249,10 @@ func (m *monitorApp) takeSnapshot(options SnapshotOptions) {
 	}
 	if m.hasCurrent {
 		current := m.current
+		if options.IncludeUsers {
+			snapshot.Users = append([]LoggedUser(nil), current.Users...)
+		}
+		current.Users = nil
 		snapshot.Current = &current
 		snapshot.PerCore = append([]CoreSample(nil), current.PerCore...)
 		snapshot.Disks = append([]DiskSample(nil), current.Disks...)

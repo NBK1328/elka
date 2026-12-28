@@ -32,6 +32,7 @@ type Snapshot struct {
 	PerCore          []CoreSample       `json:"perCore,omitempty"`
 	Disks            []DiskSample       `json:"disks,omitempty"`
 	Interfaces       []InterfaceSample  `json:"interfaces,omitempty"`
+	Users            []LoggedUser       `json:"users,omitempty"`
 	Processes        []SystemProcess    `json:"processes,omitempty"`
 	PerCoreProcesses []CoreProcessGroup `json:"perCoreProcesses,omitempty"`
 	ServiceLogs      []string           `json:"serviceLogs,omitempty"`
@@ -223,7 +224,6 @@ func renderTextSnapshot(snapshot Snapshot) string {
 		fmt.Fprintf(&b, "TCP retrans: %s (%s), listen overflows %s, drops %s, established %s\n",
 			formatPerSecond(s.TCPRetransPerSec), formatPercent(s.TCPRetransPercent), formatPerSecond(s.TCPListenOverflowsPerSec), formatPerSecond(s.TCPListenDropsPerSec), formatCount(s.TCPEstablished))
 		fmt.Fprintf(&b, "Entropy: %s, zombies %s, D-state %s\n", formatEntropy(s.EntropyBits), formatCount(s.ZombieProcesses), formatCount(s.DStateProcesses))
-		fmt.Fprintf(&b, "Users: %d active session(s)\n", len(s.Users))
 		fmt.Fprintf(&b, "Processes: %.0f running / %.0f total\n", s.ProcessesRunning, s.ProcessesTotal)
 		fmt.Fprintf(&b, "Uptime: %s\n", formatUptime(s.Uptime))
 	}
@@ -308,12 +308,9 @@ func renderTextSnapshot(snapshot Snapshot) string {
 				formatRate(disk.ReadBytesPerSec), formatRate(disk.WriteBytesPerSec))
 		}
 	}
-	if snapshot.Current != nil {
+	if len(snapshot.Users) > 0 {
 		b.WriteString("\n=== Active users (latest) ===\n")
-		if len(snapshot.Current.Users) == 0 {
-			b.WriteString("none\n")
-		}
-		for _, user := range snapshot.Current.Users {
+		for _, user := range snapshot.Users {
 			from := user.From
 			if from == "" {
 				from = "local"
@@ -443,7 +440,6 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 			{"TCP listen overflows / drops", fmt.Sprintf("%s / %s", formatPerSecond(s.TCPListenOverflowsPerSec), formatPerSecond(s.TCPListenDropsPerSec))},
 			{"TCP established", formatCount(s.TCPEstablished)},
 			{"Entropy / zombies / D-state", fmt.Sprintf("%s / %s / %s", formatEntropy(s.EntropyBits), formatCount(s.ZombieProcesses), formatCount(s.DStateProcesses))},
-			{"Пользователи", fmt.Sprintf("%d активных сеансов", len(s.Users))},
 			{"Processes", fmt.Sprintf("%.0f / %.0f", s.ProcessesRunning, s.ProcessesTotal)},
 			{"Uptime", formatUptime(s.Uptime)},
 		}
@@ -490,22 +486,17 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 		}
 		b.WriteString("</table>")
 	}
-	if snapshot.Current != nil {
-		b.WriteString("<h2>Пользователи на сервере</h2>")
-		if len(snapshot.Current.Users) == 0 {
-			b.WriteString("<p>Сейчас нет активных интерактивных сеансов.</p>")
-		} else {
-			b.WriteString("<table><tr><th>Пользователь</th><th>Терминал</th><th>Вход</th><th>Откуда</th></tr>")
-			for _, user := range snapshot.Current.Users {
-				from := user.From
-				if from == "" {
-					from = "локально"
-				}
-				fmt.Fprintf(&b, "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
-					html.EscapeString(user.Name), html.EscapeString(user.TTY), html.EscapeString(user.LoginAt), html.EscapeString(from))
+	if len(snapshot.Users) > 0 {
+		b.WriteString("<h2>Пользователи на сервере</h2><table><tr><th>Пользователь</th><th>Терминал</th><th>Вход</th><th>Откуда</th></tr>")
+		for _, user := range snapshot.Users {
+			from := user.From
+			if from == "" {
+				from = "локально"
 			}
-			b.WriteString("</table>")
+			fmt.Fprintf(&b, "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
+				html.EscapeString(user.Name), html.EscapeString(user.TTY), html.EscapeString(user.LoginAt), html.EscapeString(from))
 		}
+		b.WriteString("</table>")
 	}
 	if len(snapshot.Processes) > 0 {
 		b.WriteString("<h2>Процессы (все)</h2><table><tr><th>PID</th><th>PPID</th><th>Пользователь</th><th>CPU %</th><th>MEM %</th><th>RSS</th><th>Состояние</th><th>Время</th><th>Команда</th></tr>")
