@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { CloudDownload, HardDriveDownload, LoaderCircle, RefreshCw } from "lucide-react";
+import { CloudDownload, HardDriveDownload, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { Input } from "@/components/ui/input";
@@ -79,6 +79,10 @@ export function BackupSettingsCard() {
     const [restoring, setRestoring] = useState(false);
     const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
     const [restoreError, setRestoreError] = useState<string | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<BackupFileInfo | null>(null);
+    const [deleting, setDeleting] = useState(false);
+    const [deleteStatus, setDeleteStatus] = useState<string | null>(null);
+    const [deleteError, setDeleteError] = useState<string | null>(null);
 
     const savedHosts = hosts || [];
     const allCredentials = credentials || [];
@@ -104,6 +108,9 @@ export function BackupSettingsCard() {
         setConfirmOpen(false);
         setRestoreStatus(null);
         setRestoreError(null);
+        setDeleteTarget(null);
+        setDeleteStatus(null);
+        setDeleteError(null);
     }, [connectionKey]);
 
     const buildConnection = (): SSHConnectionConfig | null => {
@@ -221,6 +228,34 @@ export function BackupSettingsCard() {
             setRestoreError(describeError(compareError));
         } finally {
             setCheckingPlan(false);
+        }
+    };
+
+    const performDelete = async () => {
+        if (!deleteTarget) return;
+        const activeConnection = buildConnection();
+        if (!activeConnection) return;
+        setDeleting(true);
+        setDeleteError(null);
+        setDeleteStatus(null);
+        try {
+            await BackupService.DeleteBackup(activeConnection, deleteTarget.name);
+            const remaining = backups.filter((item) => item.name !== deleteTarget.name);
+            setBackups(remaining);
+            if (selectedBackup === deleteTarget.name) {
+                setSelectedBackup(remaining[0]?.name || "");
+                setRestorePassword("");
+                setComparison(null);
+                setRestoreStatus(null);
+                setRestoreError(null);
+            }
+            setDeleteStatus(t("settings:backup_deleted", {name: deleteTarget.name}));
+            setDeleteTarget(null);
+        } catch (deleteBackupError) {
+            setDeleteError(describeError(deleteBackupError));
+            setDeleteTarget(null);
+        } finally {
+            setDeleting(false);
         }
     };
 
@@ -453,43 +488,64 @@ export function BackupSettingsCard() {
                 {backups.length > 0 && (
                     <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
                         {backups.map((file) => (
-                            <label
+                            <div
                                 key={file.name}
-                                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${selectedBackup === file.name ? "border-primary bg-primary/5" : "border-border"}`}
+                                className={`flex items-start gap-3 rounded-lg border p-3 ${selectedBackup === file.name ? "border-primary bg-primary/5" : "border-border"}`}
                             >
-                                <input
-                                    type="radio"
-                                    name="backup-file"
-                                    checked={selectedBackup === file.name}
-                                    onChange={() => {
-                                        setSelectedBackup(file.name);
-                                        setRestorePassword("");
-                                        setRestoreError(null);
-                                        setRestoreStatus(null);
-                                    }}
-                                    className="mt-1 accent-primary"
-                                />
-                                <span className="flex min-w-0 flex-1 flex-col">
-                                    <span className="truncate text-sm font-medium text-foreground">{file.name}</span>
-                                    <span className="text-xs text-muted-foreground">
-                                        {formatDate(file.createdAt, i18n.language)}
-                                        {" · "}
-                                        {t("settings:backup_counts", {hosts: file.hosts, groups: file.groups})}
-                                        {" · "}
-                                        {file.hasSecrets ? t("settings:backup_with_secrets") : t("settings:backup_without_secrets")}
-                                        {file.automatic && ` · ${t("settings:backup_automatic")}`}
-                                    </span>
-                                    {file.hasSecrets && (
+                                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+                                    <input
+                                        type="radio"
+                                        name="backup-file"
+                                        checked={selectedBackup === file.name}
+                                        onChange={() => {
+                                            setSelectedBackup(file.name);
+                                            setRestorePassword("");
+                                            setRestoreError(null);
+                                            setRestoreStatus(null);
+                                        }}
+                                        className="mt-1 accent-primary"
+                                    />
+                                    <span className="flex min-w-0 flex-1 flex-col">
+                                        <span className="truncate text-sm font-medium text-foreground">{file.name}</span>
                                         <span className="text-xs text-muted-foreground">
-                                            {t("settings:backup_counts_secrets", {keys: file.keys, credentials: file.credentials})}
+                                            {formatDate(file.createdAt, i18n.language)}
+                                            {" · "}
+                                            {t("settings:backup_counts", {hosts: file.hosts, groups: file.groups})}
+                                            {" · "}
+                                            {file.hasSecrets ? t("settings:backup_with_secrets") : t("settings:backup_without_secrets")}
+                                            {file.automatic && ` · ${t("settings:backup_automatic")}`}
                                         </span>
-                                    )}
-                                </span>
-                                <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(file.size)}</span>
-                            </label>
+                                        {file.hasSecrets && (
+                                            <span className="text-xs text-muted-foreground">
+                                                {t("settings:backup_counts_secrets", {keys: file.keys, credentials: file.credentials})}
+                                            </span>
+                                        )}
+                                    </span>
+                                </label>
+                                <div className="flex shrink-0 items-center gap-1">
+                                    <span className="text-xs text-muted-foreground">{formatBytes(file.size)}</span>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        title={t("settings:backup_delete_button")}
+                                        aria-label={t("settings:backup_delete_button")}
+                                        disabled={restoring || deleting}
+                                        onClick={() => {
+                                            setDeleteError(null);
+                                            setDeleteStatus(null);
+                                            setDeleteTarget(file);
+                                        }}
+                                    >
+                                        <Trash2/>
+                                    </Button>
+                                </div>
+                            </div>
                         ))}
                     </div>
                 )}
+                {deleteStatus && <p role="status" className="text-sm text-success">{deleteStatus}</p>}
+                {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
 
                 {!listLoading && backups.length === 0 && restoreStatus === null && restoreError === null && (
                     <p className="text-xs text-muted-foreground">{t("settings:backup_list_empty")}</p>
@@ -522,6 +578,18 @@ export function BackupSettingsCard() {
                 {restoreStatus && <p role="status" className="text-sm text-success">{restoreStatus}</p>}
                 {restoreError && <p role="alert" className="text-sm text-destructive">{restoreError}</p>}
             </div>
+
+            <ConfirmModal
+                isOpen={!!deleteTarget}
+                onClose={() => {
+                    if (!deleting) setDeleteTarget(null);
+                }}
+                onConfirm={() => void performDelete()}
+                title={t("settings:backup_delete_title")}
+                description={t("settings:backup_delete_desc", {name: deleteTarget?.name || ""})}
+                confirmText={deleting ? t("settings:backup_deleting") : t("settings:backup_delete_confirm")}
+                confirmDisabled={deleting}
+            />
 
             <ConfirmModal
                 isOpen={confirmOpen}

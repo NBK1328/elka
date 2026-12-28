@@ -121,6 +121,17 @@ func TestArchiveRoundTripAndEncryption(t *testing.T) {
 	}
 }
 
+func TestBackupFilenameValidationRejectsTraversal(t *testing.T) {
+	for _, name := range []string{"", "../elka-backup-2026-01-01.elka-backup", "sub/file.elka-backup", "other.txt"} {
+		if err := validateFilename(name); err == nil {
+			t.Fatalf("unsafe backup filename accepted: %q", name)
+		}
+	}
+	if err := validateFilename("elka-backup-2026-01-01T00-00-00Z-abcdef.elka-backup"); err != nil {
+		t.Fatalf("valid backup filename rejected: %v", err)
+	}
+}
+
 func TestBackupFilenameContainsDateAndUniqueSuffix(t *testing.T) {
 	now := time.Date(2026, 12, 28, 14, 30, 5, 0, time.UTC)
 	first, err := newBackupFilename(now, false)

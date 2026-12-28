@@ -163,5 +163,11 @@
   "backup_confirm_remote": "On server: {{date}}",
   "backup_confirm_local": "Locally: {{date}}",
   "backup_confirm_hash": "Fingerprint: {{hash}}",
-  "backup_confirm_no_local_date": "date unknown"
+  "backup_confirm_no_local_date": "date unknown",
+  "backup_delete_button": "Delete backup",
+  "backup_delete_title": "Delete backup?",
+  "backup_delete_desc": "The backup “{{name}}” will be permanently deleted from the server.",
+  "backup_deleting": "Deleting...",
+  "backup_delete_confirm": "Delete",
+  "backup_deleted": "Backup deleted: {{name}}"
 }

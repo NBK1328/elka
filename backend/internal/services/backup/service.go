@@ -139,6 +139,33 @@ func (s *BackupService) ListBackups(connection *sshsrv.SSHConnectionConfig) ([]B
 	return backups, nil
 }
 
+// DeleteBackup removes one remote archive from the user's backup directory.
+func (s *BackupService) DeleteBackup(connection *sshsrv.SSHConnectionConfig, filename string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if connection == nil {
+		return fmt.Errorf("backup server connection is required")
+	}
+	if err := validateFilename(filename); err != nil {
+		return err
+	}
+	client, cleanup, err := openSFTP(connection)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	directory, err := remoteBackupDirectory(client)
+	if err != nil {
+		return err
+	}
+	if err = client.Remove(path.Join(directory, filename)); err != nil {
+		return fmt.Errorf("delete remote backup %s: %w", filename, err)
+	}
+	return nil
+}
+
 // CompareBackup calculates the local fingerprint using the same secret policy as the remote archive
 // and reports whether the two versions match, along with both dates for the confirmation dialog.
 func (s *BackupService) CompareBackup(connection *sshsrv.SSHConnectionConfig, filename string) (BackupComparison, error) {

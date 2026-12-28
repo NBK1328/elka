@@ -163,5 +163,11 @@
   "backup_confirm_remote": "На сервере: {{date}}",
   "backup_confirm_local": "Локально: {{date}}",
   "backup_confirm_hash": "Отпечаток: {{hash}}",
-  "backup_confirm_no_local_date": "дата не определена"
+  "backup_confirm_no_local_date": "дата не определена",
+  "backup_delete_button": "Удалить резервную копию",
+  "backup_delete_title": "Удалить резервную копию?",
+  "backup_delete_desc": "Копия «{{name}}» будет удалена с сервера без возможности восстановления.",
+  "backup_deleting": "Удаляем...",
+  "backup_delete_confirm": "Удалить",
+  "backup_deleted": "Копия удалена: {{name}}"
 }

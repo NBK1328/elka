@@ -35,6 +35,13 @@ export function CreateBackup(connection: ssh$0.SSHConnectionConfig | null, inclu
 }
 
 /**
+ * DeleteBackup removes one remote archive from the user's backup directory.
+ */
+export function DeleteBackup(connection: ssh$0.SSHConnectionConfig | null, filename: string): $CancellablePromise<void> {
+    return $Call.ByID(3930867628, connection, filename);
+}
+
+/**
  * ListBackups returns the backup files in the remote user's home directory, newest first.
  */
 export function ListBackups(connection: ssh$0.SSHConnectionConfig | null): $CancellablePromise<$models.BackupFileInfo[]> {
