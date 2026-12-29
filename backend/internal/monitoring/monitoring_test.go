@@ -419,7 +419,13 @@ func TestSnapshotWritesJSONTextHTML(t *testing.T) {
 	if !strings.Contains(string(html), "line &lt;two&gt;") {
 		t.Fatal("HTML snapshot must escape log content")
 	}
-	for _, needle := range []string{"Disk await", "Disk await · sda", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5", "PSI pressure", "CPU system / softirq / steal", "Disk queue", "TCP retransmits / overflows", "Memory dirty / writeback", "очередь", "Процессы (все)", "Процессы по ядрам CPU", "/sbin/init", "Выбранный диапазон на графиках: 5 мин"} {
+	for _, needle := range []string{"Disk await", "Disk await · sda", "Disk IOPS", "Network errors / drops", "Диски · iostat", "sda", "Использование inode", "TCP-соединения", "Пользователи на сервере", "gatinam", "203.0.113.5", "PSI pressure", "CPU system / softirq / steal", "Disk queue", "TCP retransmits / overflows", "Memory dirty / writeback", "очередь", "Процессы (все)", "Процессы по ядрам CPU", "/sbin/init", "Выбранный диапазон на графиках: 5 мин",
+		// Chart legends mirror the in-app legend: series names, latest values and matching colors.
+		"RAM 55%", "Swap 10%", "1 мин 1.20", "5 мин 1.10", "15 мин 1.00", "Входящий", "Исходящий",
+		"await 12.50 мс", "r_await 15.00 мс", "w_await 8.00 мс", "Ошибки 1.5/с", "Потери 0.5/с",
+		"Память 3.5%", "Диск 1.2%", "System 4.5%", "SoftIRQ 1.5%", "Steal 0.5%", "Макс 3", "Всего 3",
+		"Retransmits 12.5/с", "Listen overflows 1.5/с", "Dirty", "Writeback", "Чтение", "Запись",
+		`class="legend"`, `background:#34d399`, `stroke="#22d3ee"`} {
 		if !strings.Contains(string(html), needle) {
 			t.Fatalf("HTML snapshot is missing %q", needle)
 		}

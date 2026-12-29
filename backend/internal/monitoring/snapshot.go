@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -384,6 +385,9 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 10px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}
 .card{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px 14px}
 .card h3{margin:0 0 6px;font-size:13px;font-weight:600;color:#e4e4e7}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0 0 8px;font-size:12px;color:#e4e4e7}
+.legend-item{display:inline-flex;align-items:center;gap:6px}
+.legend-dot{width:9px;height:9px;border-radius:999px;display:inline-block;flex:none}
 .chart svg{width:100%;height:auto;display:block}
 table{border-collapse:collapse;width:100%;font-size:12px}
 th,td{padding:5px 8px;border-bottom:1px solid #27272a;text-align:left}
@@ -408,7 +412,9 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 	specs = append(specs, diskChartSpecs(snapshot.History, currentSample, snapshot.Current != nil, thresholds)...)
 	b.WriteString("<div class=\"grid\">")
 	for _, spec := range specs {
-		fmt.Fprintf(&b, "<div class=\"card\"><h3>%s%s</h3><div class=\"chart\">", html.EscapeString(spec.Title), thresholdBadge(spec))
+		fmt.Fprintf(&b, "<div class=\"card\"><h3>%s%s</h3>", html.EscapeString(spec.Title), thresholdBadge(spec))
+		b.WriteString(renderHTMLLegend(spec, currentSample, snapshot.Current != nil))
+		b.WriteString("<div class=\"chart\">")
 		b.WriteString(renderSVGChart(spec, snapshot.History, snapshot.SampleInterval, snapshot.Current != nil && snapshot.Current.Cores > 0 && spec.Title == "Load average", snapshot.Current))
 		b.WriteString("</div></div>")
 	}
@@ -540,6 +546,27 @@ pre{background:#18181b;border:1px solid #3f3f46;border-radius:10px;padding:12px;
 	return b.String()
 }
 
+func colorHex(value color.NRGBA) string {
+	return fmt.Sprintf("#%02x%02x%02x", value.R, value.G, value.B)
+}
+
+// renderHTMLLegend mirrors the in-app chart legend: colored dot, series name and, when a current
+// sample is available, its latest value. The fixed dark palette matches the snapshot SVG lines.
+func renderHTMLLegend(spec chartSpec, sample Sample, hasCurrent bool) string {
+	items := chartLegendWithColors(spec, sample, hasCurrent, darkSeriesColors(spec))
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<div class=\"legend\">")
+	for _, item := range items {
+		fmt.Fprintf(&b, "<span class=\"legend-item\"><span class=\"legend-dot\" style=\"background:%s\"></span>%s</span>",
+			colorHex(item.Color), html.EscapeString(item.Label))
+	}
+	b.WriteString("</div>")
+	return b.String()
+}
+
 func thresholdBadge(spec chartSpec) string {
 	if spec.Warn <= 0 && spec.Crit <= 0 {
 		return ""
@@ -650,7 +677,7 @@ func renderSVGChart(spec chartSpec, history []Sample, sampleIntervalSeconds int,
 			filtered = append(filtered, history[len(history)-1])
 		}
 	}
-	colors := []string{spec.Color, "#22d3ee", "#facc15", "#f472b6"}
+	colors := darkSeriesColors(spec)
 	seriesCount := spec.SeriesCount
 	gapBase := inferChartGapThresholdMs(history)
 	if sampleIntervalSeconds > 0 {
@@ -658,7 +685,7 @@ func renderSVGChart(spec chartSpec, history []Sample, sampleIntervalSeconds int,
 	}
 	gapMs := gapBase * int64(step)
 	for series := 0; series < seriesCount; series++ {
-		color := colors[series%len(colors)]
+		color := colorHex(colors[series%len(colors)])
 		var path strings.Builder
 		started := false
 		var previousTimestamp int64

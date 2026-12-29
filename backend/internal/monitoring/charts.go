@@ -202,12 +202,7 @@ func chartSubtitle(spec chartSpec, sample Sample, cores int, thresholds Threshol
 	}
 }
 
-func colorFromHex(value string) color.NRGBA {
-	if activeTheme == themeLight {
-		if mapped, ok := lightChartColors[strings.ToLower(value)]; ok {
-			value = mapped
-		}
-	}
+func parseHexColor(value string) color.NRGBA {
 	var r, g, b uint8
 	if _, err := fmt.Sscanf(value, "#%02x%02x%02x", &r, &g, &b); err != nil {
 		return colorAccent
@@ -215,22 +210,36 @@ func colorFromHex(value string) color.NRGBA {
 	return color.NRGBA{R: r, G: g, B: b, A: 255}
 }
 
+func colorFromHex(value string) color.NRGBA {
+	if activeTheme == themeLight {
+		if mapped, ok := lightChartColors[strings.ToLower(value)]; ok {
+			value = mapped
+		}
+	}
+	return parseHexColor(value)
+}
+
+// darkSeriesColors is the fixed palette used by the HTML snapshot, which always renders on a dark
+// background regardless of the theme selected in the app window.
+func darkSeriesColors(spec chartSpec) []color.NRGBA {
+	return []color.NRGBA{
+		parseHexColor(spec.Color),
+		{R: 34, G: 211, B: 238, A: 255},
+		{R: 250, G: 204, B: 21, A: 255},
+		{R: 244, G: 114, B: 182, A: 255},
+	}
+}
+
 func seriesColors(spec chartSpec) []color.NRGBA {
-	base := colorFromHex(spec.Color)
 	if activeTheme == themeLight {
 		return []color.NRGBA{
-			base,
+			colorFromHex(spec.Color),
 			{R: 8, G: 145, B: 178, A: 255},
 			{R: 202, G: 138, B: 4, A: 255},
 			{R: 219, G: 39, B: 119, A: 255},
 		}
 	}
-	return []color.NRGBA{
-		base,
-		{R: 34, G: 211, B: 238, A: 255},
-		{R: 250, G: 204, B: 21, A: 255},
-		{R: 244, G: 114, B: 182, A: 255},
-	}
+	return darkSeriesColors(spec)
 }
 
 type legendItem struct {
@@ -239,7 +248,10 @@ type legendItem struct {
 }
 
 func chartLegend(spec chartSpec, sample Sample, hasCurrent bool) []legendItem {
-	colors := seriesColors(spec)
+	return chartLegendWithColors(spec, sample, hasCurrent, seriesColors(spec))
+}
+
+func chartLegendWithColors(spec chartSpec, sample Sample, hasCurrent bool, colors []color.NRGBA) []legendItem {
 	withValue := func(label, value string) string {
 		if !hasCurrent {
 			return label
